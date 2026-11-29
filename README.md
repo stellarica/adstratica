@@ -1,0 +1,2 @@
+# adstratica
+Everything
