@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="dark"] {
+  --bg-canvas: #0b0f17;
+  --bg-surface: #121826;
+  --bg-elevated: #1a2234;
+  --text-primary: #eef2ff;
+  --text-muted: #94a3b8;
+  --border-subtle: #263148;
+  --accent: #6366f1;
+  --accent-hover: #818cf8;
+  --danger: #ef4444;
+  --success: #10b981;
+}
+
+[data-theme="light"] {
+  --bg-canvas: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f1f5f9;
+  --text-primary: #0f172a;
+  --text-muted: #475569;
+  --border-subtle: #cbd5e1;
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --danger: #dc2626;
+  --success: #059669;
+}
+
+[data-theme="midnight"] {
+  --bg-canvas: #04060c;
+  --bg-surface: #0b101d;
+  --bg-elevated: #131c31;
+  --text-primary: #e2e8f0;
+  --text-muted: #64748b;
+  --border-subtle: #1e293b;
+  --accent: #06b6d4;
+  --accent-hover: #22d3ee;
+  --danger: #f43f5e;
+  --success: #14b8a6;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
