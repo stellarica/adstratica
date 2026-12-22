@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Adstratica Discord Bridge",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Zero-server client-side Discord DM, Group DM, Server & Data Package scanner for Adstratica Copilot.",
   "browser_specific_settings": {
     "gecko": {
