@@ -7,7 +7,7 @@
     "gecko": {
       "id": "adstratica-discord-bridge@stellarica.me",
       "strict_min_version": "121.0",
-      "update_url": "https://adstratica.stellarica.me/api/v1/updates/feeds/firefox/updates.json",
+      "update_url": "https://adstra.stellarica.me/api/v1/updates/feeds/firefox/updates.json",
       "data_collection_permissions": {
         "required": [
           "personalCommunications",
