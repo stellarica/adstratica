@@ -24,3 +24,6 @@ apps/mobile/android/build/
 apps/mobile/android/app/build/
 apps/mobile/android/local.properties
 apps/mobile/android/app/src/main/assets/public/
+
+# Release build output (scripts/release-build.sh) — contains signing keys and binaries
+releases/
