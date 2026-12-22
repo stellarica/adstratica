@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type {
@@ -5,6 +6,7 @@ import type {
   FloatingZNoteCreateRequest,
   FloatingZNoteUpdateRequest,
   LatexCompileRequest,
+  ManimRenderRequest,
   MindspaceCrossLayerLinkCreateRequest,
   MindspaceEdgeCreateRequest,
   MindspaceLayerCreateRequest,
@@ -12,11 +14,26 @@ import type {
   MindspaceNodeCreateRequest,
   MindspaceNodeUpdateRequest,
   MindspaceVaultNoteCreateRequest,
+  MindspaceCalendarLinkCreateRequest,
+  MindspaceCalendarNodeUpdateRequest,
+  MindspaceCreateDiagramNodeRequest,
+  MindspacePlaceCalendarNodeRequest,
+  MindspaceUpdateDiagramNodeRequest,
   PdfExportRequest,
   VectorStrokeCreateRequest,
 } from '@adstratica/shared';
 import type { ModuleRouteContext } from '../mihogar/routes.js';
+import {
+  createMindspaceCalendarLink,
+  deleteMindspaceCalendarLinkById,
+  deleteMindspaceCalendarLinkByMatch,
+  listMindspaceCalendarLinks,
+  normalizeCalendarSourceKind,
+  placeCalendarNodeOnLayer,
+  updateCalendarEventFromMindspaceNode,
+} from './calendarBridge.js';
 import { compileLatex } from './latex.js';
+import { isValidManimCacheKey, ManimRenderManager } from './manim.js';
 import { exportMindspacePdf } from './pdfExport.js';
 import { executeSandboxedCode } from './sandbox.js';
 import { MindspaceError, MindspaceService } from './service.js';
@@ -260,6 +277,70 @@ const codeExecuteSchema = z.object({
   timeoutMs: z.number().finite().positive().optional(),
 });
 
+const manimRenderSchema = z.object({
+  code: z.string().max(262_144),
+  sceneName: z.string().trim().max(128).optional(),
+  quality: z.enum(['ql', 'qm', 'qh']).optional().default('ql'),
+  format: z.enum(['mp4', 'gif']).optional().default('mp4'),
+  approved: z.boolean().optional().default(false),
+  codeHash: z.string().optional().default(''),
+  blockId: z.string().optional(),
+  timeoutMs: z.number().finite().positive().optional(),
+});
+
+const SSE_ALLOWED_EXACT_ORIGINS = new Set([
+  'http://localhost',
+  'https://localhost',
+  'http://127.0.0.1',
+  'https://127.0.0.1',
+  'tauri://localhost',
+  'http://tauri.localhost',
+  'https://tauri.localhost',
+  'capacitor://localhost',
+]);
+
+function isAllowedSseOrigin(origin: string): boolean {
+  if (SSE_ALLOWED_EXACT_ORIGINS.has(origin)) return true;
+  if (/^https?:\/\/(?:localhost|127\.0\.0\.1):\d{1,5}$/.test(origin)) return true;
+  const configured = (process.env.ADSTRATICA_CORS_ORIGINS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return configured.includes(origin);
+}
+
+function parseByteRangeHeader(
+  rangeHeader: string,
+  totalSize: number,
+): { start: number; end: number } | null {
+  if (totalSize <= 0) return null;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match) return null;
+  const [, rawStart, rawEnd] = match;
+  if (!rawStart && !rawEnd) return null;
+
+  if (!rawStart && rawEnd) {
+    // Suffix byte range: bytes=-500
+    const suffixLen = Number.parseInt(rawEnd, 10);
+    if (!Number.isFinite(suffixLen) || suffixLen <= 0) return null;
+    const start = Math.max(0, totalSize - suffixLen);
+    return { start, end: totalSize - 1 };
+  }
+
+  const start = Number.parseInt(rawStart!, 10);
+  const end = rawEnd ? Math.min(totalSize - 1, Number.parseInt(rawEnd, 10)) : totalSize - 1;
+  if (
+    !Number.isFinite(start) ||
+    !Number.isFinite(end) ||
+    start < 0 ||
+    start >= totalSize ||
+    start > end
+  ) {
+    return null;
+  }
+  return { start, end };
+}
+
 const pdfExportSchema = z.object({
   scope: z.enum(['selection', 'layer', 'multi_layer', 'multi-layer']).optional(),
   mode: z.enum(['selection', 'layer', 'multi-layer', 'multi_layer']).optional(),
@@ -288,11 +369,118 @@ const linksQuerySchema = z.object({
   nodeId: z.string().trim().min(1).optional(),
 });
 
+const calendarSourceKindSchema = z.enum([
+  'mihogar_activity',
+  'mihogar_task',
+  'mihogar_chore',
+  'mihogar_day_off',
+  'mihogar_dayoff',
+  'finance_deadline',
+]);
+
+const createCalendarEventInlineSchema = z.object({
+  sourceKind: calendarSourceKindSchema,
+  title: z.string().trim().min(1, 'Event title is required'),
+  homeId: z.string().trim().min(1).optional(),
+  startDateIso: z.string().trim().optional(),
+  endDateIso: z.string().trim().optional(),
+  dueDateIso: z.string().trim().optional(),
+  nextDueDateIso: z.string().trim().optional(),
+  startTimeText: z.string().optional(),
+  endTimeText: z.string().optional(),
+  dueTimeText: z.string().optional(),
+  scheduledTimeText: z.string().optional(),
+  isAllDay: z.boolean().optional(),
+  isFullDay: z.boolean().optional(),
+  activityType: z.string().optional(),
+  priority: z.string().optional(),
+  scheduleMode: z.string().optional(),
+  repeatEveryDays: z.number().finite().positive().optional(),
+  daysOfWeekCsv: z.string().optional(),
+  location: z.string().optional(),
+  notes: z.string().optional(),
+  amount: z.number().finite().positive().optional(),
+  amountClp: z.number().finite().positive().optional(),
+  currency: z.string().trim().min(1).max(12).optional(),
+  accountId: z.string().trim().optional(),
+});
+
+const placeCalendarNodeSchema = z.object({
+  sourceKind: calendarSourceKindSchema.optional(),
+  sourceId: z.union([z.string().trim().min(1), z.number().int().positive()]).optional(),
+  homeId: z.string().trim().min(1).nullable().optional(),
+  createEvent: createCalendarEventInlineSchema.optional(),
+  x: z.number().finite().optional(),
+  y: z.number().finite().optional(),
+  width: z.number().finite().positive().optional(),
+  height: z.number().finite().positive().optional(),
+  color: z.string().nullable().optional(),
+  displayMode: displayModeSchema.optional(),
+  linkedNodeIds: z.array(z.string().trim().min(1)).optional(),
+});
+
+const createCalendarLinkSchema = z.object({
+  sourceKind: calendarSourceKindSchema,
+  sourceId: z.union([z.string().trim().min(1), z.number().int().positive()]),
+  homeId: z.string().trim().min(1).nullable().optional(),
+  layerId: z.string().trim().min(1).optional(),
+  nodeId: z.string().trim().min(1).nullable().optional(),
+  noteRelPath: z.string().trim().min(1).nullable().optional(),
+  linkRole: z.enum(['card', 'reference']).optional(),
+  label: z.string().nullable().optional(),
+});
+
+const updateCalendarNodeSchema = z.object({
+  title: z.string().trim().min(1).optional(),
+  startDateIso: z.string().trim().optional(),
+  endDateIso: z.string().trim().optional(),
+  dueDateIso: z.string().trim().optional(),
+  nextDueDateIso: z.string().trim().optional(),
+  startTimeText: z.string().optional(),
+  endTimeText: z.string().optional(),
+  isAllDay: z.boolean().optional(),
+  location: z.string().optional(),
+  notes: z.string().optional(),
+  completed: z.boolean().optional(),
+  completedDateIso: z.string().trim().optional(),
+  accountId: z.string().trim().optional(),
+});
+
+const calendarLinksQuerySchema = z.object({
+  layerId: z.string().trim().min(1).optional(),
+  nodeId: z.string().trim().min(1).optional(),
+  sourceKind: calendarSourceKindSchema.optional(),
+  sourceId: z.string().trim().min(1).optional(),
+});
+
+const createDiagramNodeSchema = z.object({
+  title: z.string().trim().min(1).max(160).optional(),
+  path: z.string().trim().min(1).optional(),
+  doc: z.record(z.string(), z.unknown()).optional(),
+  x: z.number().finite().optional(),
+  y: z.number().finite().optional(),
+  width: z.number().finite().positive().optional(),
+  height: z.number().finite().positive().optional(),
+  color: z.string().nullable().optional(),
+  displayMode: displayModeSchema.optional(),
+});
+
+const updateDiagramNodeSchema = z.object({
+  doc: z.record(z.string(), z.unknown()),
+  title: z.string().trim().min(1).max(160).optional(),
+  displayMode: displayModeSchema.optional(),
+});
+
 export async function mindspaceRoutes(
   fastify: FastifyInstance,
   opts: ModuleRouteContext,
 ): Promise<void> {
   const service = new MindspaceService(opts.db, opts.vaultService);
+  const manimManager = new ManimRenderManager(opts.config.dataDir);
+
+  fastify.addHook('onClose', async () => {
+    manimManager.shutdown();
+  });
 
   fastify.get('/health', async (_request, reply) => {
     return reply.send({ ok: true, module: 'mindspace', milestone: 'M5' });
@@ -811,6 +999,379 @@ export async function mindspaceRoutes(
   });
 
   // -------------------------------------------------------------------------
+  // Calendar <-> Mind Space Bridge (Phase 3)
+  // -------------------------------------------------------------------------
+
+  fastify.post('/layers/:layerId/calendar-nodes', async (request, reply) => {
+    const { layerId } = request.params as { layerId: string };
+    const parsed = placeCalendarNodeSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return sendValidationError(
+        reply,
+        parsed.error.issues[0]?.message ?? 'Invalid calendar node placement payload',
+      );
+    }
+    try {
+      const normalizedReq: MindspacePlaceCalendarNodeRequest = {
+        ...parsed.data,
+        sourceKind: parsed.data.sourceKind
+          ? normalizeCalendarSourceKind(parsed.data.sourceKind)
+          : undefined,
+        createEvent: parsed.data.createEvent
+          ? {
+              ...parsed.data.createEvent,
+              sourceKind: normalizeCalendarSourceKind(parsed.data.createEvent.sourceKind),
+            }
+          : undefined,
+      };
+      const result = await placeCalendarNodeOnLayer(opts.db, service, layerId, normalizedReq);
+      return reply.code(201).send(result);
+    } catch (err) {
+      return handleMindspaceError(reply, err);
+    }
+  });
+
+  const handleCalendarNodeUpdate = async (
+    request: { params: unknown; body: unknown },
+    reply: FastifyReply,
+  ) => {
+    const { nodeId } = request.params as { nodeId: string };
+    const parsed = updateCalendarNodeSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return sendValidationError(
+        reply,
+        parsed.error.issues[0]?.message ?? 'Invalid calendar node update payload',
+      );
+    }
+    try {
+      const result = await updateCalendarEventFromMindspaceNode(
+        opts.db,
+        service,
+        nodeId,
+        parsed.data as MindspaceCalendarNodeUpdateRequest,
+      );
+      return reply.send(result);
+    } catch (err) {
+      return handleMindspaceError(reply, err);
+    }
+  };
+
+  fastify.patch('/calendar-nodes/:nodeId', handleCalendarNodeUpdate);
+  fastify.put('/calendar-nodes/:nodeId', handleCalendarNodeUpdate);
+
+  fastify.get('/calendar-links', async (request, reply) => {
+    const parsed = calendarLinksQuerySchema.safeParse(request.query ?? {});
+    if (!parsed.success) {
+      return sendValidationError(
+        reply,
+        parsed.error.issues[0]?.message ?? 'Invalid calendar-links query',
+      );
+    }
+    try {
+      const links = listMindspaceCalendarLinks(opts.db, {
+        layerId: parsed.data.layerId,
+        nodeId: parsed.data.nodeId,
+        sourceKind: parsed.data.sourceKind
+          ? normalizeCalendarSourceKind(parsed.data.sourceKind)
+          : undefined,
+        sourceId: parsed.data.sourceId,
+      });
+      return reply.send({ links, calendarLinks: links });
+    } catch (err) {
+      return handleMindspaceError(reply, err);
+    }
+  });
+
+  fastify.post('/calendar-links', async (request, reply) => {
+    const parsed = createCalendarLinkSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return sendValidationError(
+        reply,
+        parsed.error.issues[0]?.message ?? 'Invalid calendar link payload',
+      );
+    }
+    try {
+      const link = createMindspaceCalendarLink(opts.db, service, {
+        ...parsed.data,
+        sourceKind: normalizeCalendarSourceKind(parsed.data.sourceKind),
+      } as MindspaceCalendarLinkCreateRequest);
+      return reply.code(201).send({ link, id: link.id });
+    } catch (err) {
+      return handleMindspaceError(reply, err);
+    }
+  });
+
+  fastify.delete('/calendar-links/:id', async (request, reply) => {
+    try {
+      const { id } = request.params as { id: string };
+      const deleted = deleteMindspaceCalendarLinkById(opts.db, id);
+      if (!deleted) {
+        return reply.code(404).send({ error: `Calendar link not found: ${id}`, code: 'NOT_FOUND' });
+      }
+      return reply.send({ ok: true, id });
+    } catch (err) {
+      return handleMindspaceError(reply, err);
+    }
+  });
+
+  fastify.delete('/calendar-links', async (request, reply) => {
+    const raw = {
+      ...((request.query as Record<string, unknown>) ?? {}),
+      ...((request.body as Record<string, unknown>) ?? {}),
+    };
+    try {
+      if (typeof raw.id === 'string' && raw.id.trim()) {
+        const deleted = deleteMindspaceCalendarLinkById(opts.db, raw.id.trim());
+        if (!deleted) {
+          return reply
+            .code(404)
+            .send({ error: `Calendar link not found: ${raw.id}`, code: 'NOT_FOUND' });
+        }
+        return reply.send({ ok: true, deleted: 1 });
+      }
+      const sourceKind = normalizeCalendarSourceKind(raw.sourceKind);
+      const sourceId = String(raw.sourceId ?? '').trim();
+      if (!sourceId) {
+        return sendValidationError(reply, 'id or (sourceKind + sourceId) is required');
+      }
+      const count = deleteMindspaceCalendarLinkByMatch(opts.db, {
+        sourceKind,
+        sourceId,
+        nodeId: typeof raw.nodeId === 'string' ? raw.nodeId.trim() : undefined,
+        layerId: typeof raw.layerId === 'string' ? raw.layerId.trim() : undefined,
+      });
+      if (count === 0) {
+        return reply.code(404).send({ error: 'Matching calendar link not found', code: 'NOT_FOUND' });
+      }
+      return reply.send({ ok: true, deleted: count });
+    } catch (err) {
+      return handleMindspaceError(reply, err);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // IT Standard Diagrams (Phase 4)
+  // -------------------------------------------------------------------------
+
+  fastify.post('/layers/:layerId/diagrams', async (request, reply) => {
+    const { layerId } = request.params as { layerId: string };
+    const parsed = createDiagramNodeSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return sendValidationError(
+        reply,
+        parsed.error.issues[0]?.message ?? 'Invalid diagram node payload',
+      );
+    }
+    try {
+      const result = await service.createDiagramNode(
+        layerId,
+        parsed.data as unknown as MindspaceCreateDiagramNodeRequest,
+      );
+      return reply.code(201).send(result);
+    } catch (err) {
+      return handleMindspaceError(reply, err);
+    }
+  });
+
+  const handleDiagramNodeUpdate = async (
+    request: { params: unknown; body: unknown },
+    reply: FastifyReply,
+  ) => {
+    const { nodeId } = request.params as { nodeId: string };
+    const parsed = updateDiagramNodeSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return sendValidationError(
+        reply,
+        parsed.error.issues[0]?.message ?? 'Invalid diagram update payload',
+      );
+    }
+    try {
+      const result = await service.updateDiagramNode(
+        nodeId,
+        parsed.data as unknown as MindspaceUpdateDiagramNodeRequest,
+      );
+      return reply.send(result);
+    } catch (err) {
+      return handleMindspaceError(reply, err);
+    }
+  };
+
+  fastify.patch('/diagrams/:nodeId', handleDiagramNodeUpdate);
+  fastify.put('/diagrams/:nodeId', handleDiagramNodeUpdate);
+
+  // -------------------------------------------------------------------------
+  // Sandboxed Manim Community Edition Rendering (Phase 5)
+  // -------------------------------------------------------------------------
+
+  fastify.get('/manim/status', async (_request, reply) => {
+    try {
+      return reply.send(manimManager.getStatus());
+    } catch (err) {
+      return handleMindspaceError(reply, err);
+    }
+  });
+
+  fastify.post('/manim/render', async (request, reply) => {
+    const raw = (request.body ?? {}) as Record<string, unknown>;
+    if (raw.approved !== true) {
+      return reply.code(403).send({
+        error: 'Explicit per-block Run approval required',
+        code: 'APPROVAL_REQUIRED',
+      });
+    }
+    const parsed = manimRenderSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return sendValidationError(
+        reply,
+        parsed.error.issues[0]?.message ?? 'Invalid Manim render payload',
+      );
+    }
+    try {
+      const { statusCode, body } = manimManager.submitRender(
+        parsed.data as Partial<ManimRenderRequest>,
+      );
+      return reply.code(statusCode).send(body);
+    } catch (err) {
+      return handleMindspaceError(reply, err);
+    }
+  });
+
+  fastify.get<{ Params: { jobId: string } }>('/manim/jobs/:jobId', async (request, reply) => {
+    const job = manimManager.getJob(request.params.jobId);
+    if (!job) {
+      return reply.code(404).send({ error: `Manim job not found: ${request.params.jobId}`, code: 'NOT_FOUND' });
+    }
+    return reply.send({ job });
+  });
+
+  fastify.get<{ Params: { jobId: string } }>('/manim/jobs/:jobId/events', async (request, reply) => {
+    const { jobId } = request.params;
+    const job = manimManager.getJob(jobId);
+    if (!job) {
+      return reply.code(404).send({ error: `Manim job not found: ${jobId}`, code: 'NOT_FOUND' });
+    }
+
+    reply.hijack();
+    const res = reply.raw;
+    const origin = request.headers.origin;
+    const headers: Record<string, string> = {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store',
+      Connection: 'keep-alive',
+      'X-Content-Type-Options': 'nosniff',
+    };
+    if (origin) {
+      headers.Vary = 'Origin';
+      if (isAllowedSseOrigin(origin)) {
+        headers['Access-Control-Allow-Origin'] = origin;
+      }
+    }
+    res.writeHead(200, headers);
+    res.write(`event: snapshot\ndata: ${JSON.stringify({ job })}\n\n`);
+
+    if (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') {
+      res.end();
+      return;
+    }
+
+    const keepalive = setInterval(() => {
+      if (!res.writableEnded && !res.destroyed) {
+        try {
+          res.write(`: ping\n\n`);
+        } catch {
+          // ignore
+        }
+      }
+    }, 15_000);
+
+    let unsubscribe: (() => void) | null = null;
+    const cleanup = () => {
+      clearInterval(keepalive);
+      if (unsubscribe) {
+        unsubscribe();
+        unsubscribe = null;
+      }
+      if (!res.writableEnded && !res.destroyed) {
+        res.end();
+      }
+    };
+
+    unsubscribe = manimManager.subscribe(jobId, (event, payload) => {
+      if (res.writableEnded || res.destroyed) {
+        cleanup();
+        return;
+      }
+      try {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+      } catch {
+        cleanup();
+        return;
+      }
+      if (event === 'completed' || event === 'failed' || event === 'cancelled') {
+        cleanup();
+      }
+    });
+
+    request.raw.on('close', cleanup);
+  });
+
+  fastify.post<{ Params: { jobId: string } }>('/manim/jobs/:jobId/cancel', async (request, reply) => {
+    const job = manimManager.cancelJob(request.params.jobId);
+    if (!job) {
+      return reply.code(404).send({ error: `Manim job not found: ${request.params.jobId}`, code: 'NOT_FOUND' });
+    }
+    return reply.send({ ok: true, job });
+  });
+
+  fastify.get<{ Params: { cacheKey: string }; Querystring: { variant?: string } }>(
+    '/manim/media/:cacheKey',
+    async (request, reply) => {
+      const { cacheKey } = request.params;
+      if (!isValidManimCacheKey(cacheKey)) {
+        return reply.code(400).send({
+          error: 'Invalid Manim media cacheKey; expected 64-character lowercase hex digest',
+          code: 'INVALID_CACHE_KEY',
+        });
+      }
+
+      const variant = request.query?.variant === 'poster' ? 'poster' : 'media';
+      const media = manimManager.cache.getMediaFile(cacheKey, variant);
+      if (!media) {
+        return reply.code(404).send({
+          error: 'Manim media artifact not found',
+          code: 'NOT_FOUND',
+        });
+      }
+
+      const rangeHeader = request.headers.range;
+      reply.header('Accept-Ranges', 'bytes');
+
+      if (typeof rangeHeader === 'string' && rangeHeader.trim().length > 0) {
+        const parsedRange = parseByteRangeHeader(rangeHeader, media.sizeBytes);
+        if (!parsedRange) {
+          return reply
+            .code(416)
+            .header('Content-Range', `bytes */${media.sizeBytes}`)
+            .send({ error: 'Requested Range Not Satisfiable', code: 'RANGE_NOT_SATISFIABLE' });
+        }
+        const chunkLength = parsedRange.end - parsedRange.start + 1;
+        return reply
+          .code(206)
+          .header('Content-Type', media.mimeType)
+          .header('Content-Range', `bytes ${parsedRange.start}-${parsedRange.end}/${media.sizeBytes}`)
+          .header('Content-Length', String(chunkLength))
+          .send(fs.createReadStream(media.filePath, { start: parsedRange.start, end: parsedRange.end }));
+      }
+
+      return reply
+        .code(200)
+        .header('Content-Type', media.mimeType)
+        .header('Content-Length', String(media.sizeBytes))
+        .send(fs.createReadStream(media.filePath));
+    },
+  );
+
+  // -------------------------------------------------------------------------
   // Print & PDF Export (F12)
   // -------------------------------------------------------------------------
 
@@ -825,6 +1386,7 @@ export async function mindspaceRoutes(
         service,
         opts.vaultService,
         parsed.data as PdfExportRequest,
+        { dataDir: opts.config.dataDir },
       );
       return reply
         .header('Content-Type', 'application/pdf')

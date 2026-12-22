@@ -7,6 +7,7 @@ import type {
   HouseholdChoreDto,
   MihogarSyncResultDto,
   MihogarSyncStatus,
+  UnifiedCalendarEventDto,
 } from '@adstratica/shared';
 import { apiFetch } from '../../api/client';
 
@@ -142,4 +143,15 @@ export const calendarApi = {
       method: 'POST',
       body: JSON.stringify({ ...(homeId ? { homeId } : {}), mode: 'two-way' }),
     }),
+
+  listUnifiedEvents: async (q?: string, homeId?: string): Promise<UnifiedCalendarEventDto[]> => {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (homeId) params.set('homeId', homeId);
+    const qs = params.toString();
+    const res = await apiFetch<{ events: UnifiedCalendarEventDto[] }>(
+      `/api/v1/calendar/events${qs ? `?${qs}` : ''}`,
+    );
+    return res.events ?? [];
+  },
 };

@@ -2,13 +2,18 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   CalendarActivityDto,
   CalendarDayOffDto,
+  CalendarMindspaceSourceKind,
   CalendarOverlaysResponse,
   CalendarTaskDto,
   DayLunchBreak,
   DidFrontOverlayDto,
   HouseholdChoreDto,
+  LinkedMindspaceRefDto,
+  MindspaceLayer,
+  MindspaceNode,
   ScheduleBlockSlot,
 } from '@adstratica/shared';
+import { mindspaceApi } from '../mindspace/api';
 import { calendarApi } from './api';
 import {
   addDaysIso,
@@ -23,6 +28,39 @@ import {
 
 type CalendarTab = 'day' | 'week' | 'month' | 'tasks' | 'chores';
 type ComposerKind = 'none' | 'activity' | 'dayoff' | 'task' | 'chore';
+
+interface SelectedCalendarTarget {
+  sourceKind: CalendarMindspaceSourceKind;
+  sourceId: string;
+}
+
+const VALID_CALENDAR_SOURCE_KINDS = new Set<CalendarMindspaceSourceKind>([
+  'mihogar_activity',
+  'mihogar_task',
+  'mihogar_chore',
+  'mihogar_day_off',
+  'finance_deadline',
+]);
+
+function parseCalendarHashQuery(): {
+  date: string | null;
+  target: SelectedCalendarTarget | null;
+} {
+  if (typeof window === 'undefined') return { date: null, target: null };
+  const hash = window.location.hash || '';
+  const qIdx = hash.indexOf('?');
+  if (qIdx === -1) return { date: null, target: null };
+  const params = new URLSearchParams(hash.slice(qIdx + 1));
+  const rawDate = params.get('date');
+  const date = rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : null;
+  const rawKind = params.get('sourceKind') as CalendarMindspaceSourceKind | null;
+  const rawId = params.get('sourceId');
+  const target =
+    rawKind && VALID_CALENDAR_SOURCE_KINDS.has(rawKind) && rawId && rawId.trim().length > 0
+      ? { sourceKind: rawKind, sourceId: rawId.trim() }
+      : null;
+  return { date, target };
+}
 
 const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -43,7 +81,18 @@ export function msToTimeLabel(ms: number): string {
 
 export function CalendarView() {
   const [tab, setTab] = useState<CalendarTab>('week');
-  const [anchorDate, setAnchorDate] = useState<string>(() => todayIsoLocal());
+  const [anchorDate, setAnchorDate] = useState<string>(
+    () => parseCalendarHashQuery().date ?? todayIsoLocal(),
+  );
+  const [selectedTarget, setSelectedTarget] = useState<SelectedCalendarTarget | null>(
+    () => parseCalendarHashQuery().target,
+  );
+  const [mindspaceLayers, setMindspaceLayers] = useState<MindspaceLayer[]>([]);
+  const [targetLayerId, setTargetLayerId] = useState<string>('');
+  const [targetLayerNodes, setTargetLayerNodes] = useState<MindspaceNode[]>([]);
+  const [connectNodeId, setConnectNodeId] = useState<string>('');
+  const [drawerBusy, setDrawerBusy] = useState<boolean>(false);
+  const [drawerNotice, setDrawerNotice] = useState<string | null>(null);
   const [activities, setActivities] = useState<CalendarActivityDto[]>([]);
   const [daysOff, setDaysOff] = useState<CalendarDayOffDto[]>([]);
   const [tasks, setTasks] = useState<CalendarTaskDto[]>([]);
@@ -145,6 +194,252 @@ export function CalendarView() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const { date, target } = parseCalendarHashQuery();
+      if (date) setAnchorDate(date);
+      if (target) setSelectedTarget(target);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  useEffect(() => {
+    if (!selectedTarget) return;
+    let cancelled = false;
+    setDrawerNotice(null);
+    void mindspaceApi
+      .listLayers(true)
+      .then((res) => {
+        if (cancelled) return;
+        setMindspaceLayers(res.layers);
+        setTargetLayerId((prev) =>
+          prev && res.layers.some((l) => l.id === prev) ? prev : (res.layers[0]?.id ?? ''),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setMindspaceLayers([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTarget]);
+
+  useEffect(() => {
+    if (!selectedTarget || !targetLayerId) {
+      setTargetLayerNodes([]);
+      setConnectNodeId('');
+      return;
+    }
+    let cancelled = false;
+    void mindspaceApi
+      .listNodes(targetLayerId)
+      .then((res) => {
+        if (cancelled) return;
+        setTargetLayerNodes(res.nodes);
+        setConnectNodeId((prev) => (res.nodes.some((n) => n.id === prev) ? prev : ''));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTargetLayerNodes([]);
+          setConnectNodeId('');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTarget, targetLayerId]);
+
+  const resolvedDrawerEvent = useMemo(() => {
+    if (!selectedTarget) return null;
+    const { sourceKind, sourceId } = selectedTarget;
+    if (sourceKind === 'mihogar_activity') {
+      const act = activities.find((a) => String(a.activityId) === sourceId);
+      if (act) {
+        return {
+          sourceKind,
+          sourceId,
+          homeId: act.homeId,
+          title: act.title,
+          badge: `Activity · ${act.activityType}`,
+          subtitle: `${act.startDateIso}${act.isAllDay ? ' · All Day' : act.startTimeText ? ` · ${act.startTimeText}–${act.endTimeText}` : ''}${act.location ? ` · ${act.location}` : ''}`,
+          linkedMindspaceRefs: act.linkedMindspaceRefs ?? [],
+          isMissing: false,
+        };
+      }
+    } else if (sourceKind === 'mihogar_task') {
+      const t = tasks.find((x) => String(x.taskId) === sourceId);
+      if (t) {
+        return {
+          sourceKind,
+          sourceId,
+          homeId: t.homeId,
+          title: t.title,
+          badge: `Task · ${t.priority}`,
+          subtitle: `Due ${t.dueDateIso}${t.dueTimeText ? ` ${t.dueTimeText}` : ''} · ${t.isCompleted ? 'Completed' : 'Pending'}`,
+          linkedMindspaceRefs: t.linkedMindspaceRefs ?? [],
+          isMissing: false,
+        };
+      }
+    } else if (sourceKind === 'mihogar_chore') {
+      const c = chores.find((x) => String(x.choreId) === sourceId);
+      if (c) {
+        return {
+          sourceKind,
+          sourceId,
+          homeId: c.homeId,
+          title: c.title,
+          badge: `Household Chore · ${c.scheduleMode}`,
+          subtitle: `Next due ${c.nextDueDateIso}`,
+          linkedMindspaceRefs: c.linkedMindspaceRefs ?? [],
+          isMissing: false,
+        };
+      }
+    } else if (sourceKind === 'mihogar_day_off') {
+      const d = daysOff.find((x) => String(x.dayOffId) === sourceId);
+      if (d) {
+        return {
+          sourceKind,
+          sourceId,
+          homeId: d.homeId,
+          title: d.title,
+          badge: 'Day Off',
+          subtitle: `${d.startDateIso}${d.endDateIso && d.endDateIso !== d.startDateIso ? ` → ${d.endDateIso}` : ''}${d.isFullDay ? ' · Full Day' : ` · ${d.startTimeText}–${d.endTimeText}`}`,
+          linkedMindspaceRefs: d.linkedMindspaceRefs ?? [],
+          isMissing: false,
+        };
+      }
+    } else if (sourceKind === 'finance_deadline') {
+      const dl = overlays.financeDeadlines.find((x) => x.id === sourceId);
+      if (dl) {
+        return {
+          sourceKind,
+          sourceId,
+          homeId: null,
+          title: dl.title,
+          badge: 'Finance Deadline',
+          subtitle: `${dl.dueDateIso} · $${dl.amountClp.toLocaleString('es-CL')} ${dl.currency} · ${dl.isPaid ? 'Paid' : 'Unpaid'}`,
+          linkedMindspaceRefs: dl.linkedMindspaceRefs ?? [],
+          isMissing: false,
+        };
+      }
+    }
+    return {
+      sourceKind,
+      sourceId,
+      homeId: null,
+      title: `Archived or Unloaded Event (${sourceId})`,
+      badge: 'Archived/Deleted Event',
+      subtitle: `${sourceKind} · ${sourceId}`,
+      linkedMindspaceRefs: [] as LinkedMindspaceRefDto[],
+      isMissing: true,
+    };
+  }, [selectedTarget, activities, tasks, chores, daysOff, overlays.financeDeadlines]);
+
+  const openMindspaceDrawer = (sourceKind: CalendarMindspaceSourceKind, sourceId: string) => {
+    setDrawerNotice(null);
+    setSelectedTarget({ sourceKind, sourceId });
+  };
+
+  const handleJumpToMindspaceRef = (ref: LinkedMindspaceRefDto) => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams({ layerId: ref.layerId });
+    if (ref.nodeId) {
+      params.set('nodeId', ref.nodeId);
+      params.set('zoom', '1.15');
+    }
+    window.location.hash = `#/mindspace?${params.toString()}`;
+  };
+
+  const handlePlaceInMindspaceLayer = async () => {
+    if (!resolvedDrawerEvent || !targetLayerId || resolvedDrawerEvent.isMissing) return;
+    setDrawerBusy(true);
+    setError(null);
+    setDrawerNotice(null);
+    try {
+      await mindspaceApi.placeCalendarNode(targetLayerId, {
+        sourceKind: resolvedDrawerEvent.sourceKind,
+        sourceId: resolvedDrawerEvent.sourceId,
+        homeId: resolvedDrawerEvent.homeId,
+        linkedNodeIds: connectNodeId ? [connectNodeId] : undefined,
+      });
+      await loadAll();
+      const layerRes = await mindspaceApi.listNodes(targetLayerId).catch(() => null);
+      if (layerRes) setTargetLayerNodes(layerRes.nodes);
+      setDrawerNotice('Placed calendar event card in Mind Space layer.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDrawerBusy(false);
+    }
+  };
+
+  const handleLinkToExistingMindspaceNode = async () => {
+    if (!resolvedDrawerEvent || !targetLayerId || !connectNodeId || resolvedDrawerEvent.isMissing) {
+      return;
+    }
+    setDrawerBusy(true);
+    setError(null);
+    setDrawerNotice(null);
+    try {
+      await mindspaceApi.createCalendarLink({
+        sourceKind: resolvedDrawerEvent.sourceKind,
+        sourceId: resolvedDrawerEvent.sourceId,
+        homeId: resolvedDrawerEvent.homeId,
+        layerId: targetLayerId,
+        nodeId: connectNodeId,
+        linkRole: 'reference',
+        label: resolvedDrawerEvent.title,
+      });
+      await loadAll();
+      setDrawerNotice('Linked calendar event to Mind Space object.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDrawerBusy(false);
+    }
+  };
+
+  const handleUnlinkMindspaceRef = async (linkId: string) => {
+    setDrawerBusy(true);
+    setError(null);
+    setDrawerNotice(null);
+    try {
+      await mindspaceApi.deleteCalendarLink(linkId);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDrawerBusy(false);
+    }
+  };
+
+  const renderMindspaceButton = (
+    sourceKind: CalendarMindspaceSourceKind,
+    sourceId: string,
+    refs?: LinkedMindspaceRefDto[],
+  ) => {
+    const count = refs?.length ?? 0;
+    return (
+      <button
+        type="button"
+        data-testid={`calendar-open-mindspace-${sourceKind}-${sourceId}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          openMindspaceDrawer(sourceKind, sourceId);
+        }}
+        className="rounded border px-1.5 py-0.5 text-[10px] font-medium shrink-0"
+        style={{
+          borderColor: count > 0 ? 'var(--accent)' : 'var(--border-subtle)',
+          backgroundColor: count > 0 ? 'rgba(99, 102, 241, 0.14)' : 'var(--bg-elevated)',
+        }}
+        title="View or place in Mind Space"
+      >
+        Mind Space{count > 0 ? ` (${count})` : ''}
+      </button>
+    );
+  };
 
   const schedule = useMemo(
     () => resolveCalendarSchedule(activities, daysOff, rangeFrom, rangeTo, viewerUserId),
@@ -481,6 +776,178 @@ export function CalendarView() {
           style={{ borderColor: 'var(--danger)', color: 'var(--danger)', backgroundColor: 'rgba(239,68,68,0.08)' }}
         >
           {error}
+        </div>
+      )}
+
+      {/* Event Detail & Mind Space Integration Drawer */}
+      {resolvedDrawerEvent && (
+        <div
+          data-testid="calendar-mindspace-drawer"
+          className="rounded-xl border p-4 space-y-4 text-xs"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--accent)' }}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <span
+                  className="rounded px-2 py-0.5 text-[10px] font-semibold"
+                  style={{ backgroundColor: 'rgba(99, 102, 241, 0.16)', color: 'var(--accent)' }}
+                >
+                  {resolvedDrawerEvent.badge}
+                </span>
+                <h3 className="text-sm font-semibold">{resolvedDrawerEvent.title}</h3>
+              </div>
+              <p className="mt-1 opacity-75">{resolvedDrawerEvent.subtitle}</p>
+            </div>
+            <button
+              type="button"
+              data-testid="calendar-mindspace-drawer-close"
+              onClick={() => setSelectedTarget(null)}
+              className="rounded border px-2.5 py-1 font-medium"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
+            >
+              Close
+            </button>
+          </div>
+
+          {drawerNotice && (
+            <div
+              className="rounded border px-2.5 py-1.5"
+              style={{ borderColor: 'var(--accent)', backgroundColor: 'rgba(99, 102, 241, 0.08)' }}
+            >
+              {drawerNotice}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Linked in Mind Space */}
+            <div
+              data-testid="calendar-linked-mindspace-section"
+              className="rounded-lg border p-3 space-y-2"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+            >
+              <div className="font-semibold">
+                Linked in Mind Space ({resolvedDrawerEvent.linkedMindspaceRefs.length})
+              </div>
+              {resolvedDrawerEvent.linkedMindspaceRefs.length === 0 ? (
+                <p style={{ color: 'var(--text-muted)' }}>
+                  Not placed or linked in Mind Space yet.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {resolvedDrawerEvent.linkedMindspaceRefs.map((ref) => (
+                    <div
+                      key={ref.linkId}
+                      data-testid={`calendar-mindspace-ref-${ref.linkId}`}
+                      className="rounded border p-2 flex flex-wrap items-center justify-between gap-2"
+                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium truncate">
+                          {ref.layerName}
+                          {ref.nodeLabel ? ` · ${ref.nodeLabel}` : ''}
+                        </div>
+                        <div className="text-[10px] opacity-70">
+                          {ref.linkRole === 'card' ? 'Canvas Card' : 'Linked Object'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid={`calendar-jump-mindspace-${ref.linkId}`}
+                          onClick={() => handleJumpToMindspaceRef(ref)}
+                          className="rounded px-2 py-1 font-medium text-white"
+                          style={{ backgroundColor: 'var(--accent)' }}
+                        >
+                          Jump to Mind Space
+                        </button>
+                        <button
+                          type="button"
+                          disabled={drawerBusy}
+                          data-testid={`calendar-unlink-mindspace-${ref.linkId}`}
+                          onClick={() => void handleUnlinkMindspaceRef(ref.linkId)}
+                          className="rounded border px-2 py-1"
+                          style={{ borderColor: 'var(--border-subtle)' }}
+                        >
+                          Unlink
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Place in Mind Space Layer Picker */}
+            <div
+              data-testid="calendar-place-mindspace-section"
+              className="rounded-lg border p-3 space-y-2.5"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+            >
+              <div className="font-semibold">Place in Mind Space Layer</div>
+              <label className="block space-y-1">
+                <span className="opacity-80">Target Layer</span>
+                <select
+                  aria-label="Target Mind Space Layer"
+                  data-testid="calendar-place-layer-select"
+                  value={targetLayerId}
+                  onChange={(e) => setTargetLayerId(e.target.value)}
+                  className="w-full rounded border px-2 py-1.5"
+                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                >
+                  {mindspaceLayers.map((layer) => (
+                    <option key={layer.id} value={layer.id}>
+                      {layer.folderPath ? `${layer.folderPath} / ${layer.name}` : layer.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="opacity-80">Connect / Link Existing Object (optional)</span>
+                <select
+                  aria-label="Connect or Link Mind Space Object"
+                  data-testid="calendar-place-node-select"
+                  value={connectNodeId}
+                  onChange={(e) => setConnectNodeId(e.target.value)}
+                  className="w-full rounded border px-2 py-1.5"
+                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <option value="">None (place standalone card)</option>
+                  {targetLayerNodes.map((n) => (
+                    <option key={n.id} value={n.id}>
+                      {n.label || n.text?.split('\n')[0]?.slice(0, 48) || n.id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  data-testid="calendar-place-card-btn"
+                  disabled={drawerBusy || !targetLayerId || resolvedDrawerEvent.isMissing}
+                  onClick={() => void handlePlaceInMindspaceLayer()}
+                  className="rounded px-3 py-1.5 font-medium text-white disabled:opacity-50"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                >
+                  Place in Mind Space
+                </button>
+                {connectNodeId && (
+                  <button
+                    type="button"
+                    data-testid="calendar-link-object-btn"
+                    disabled={drawerBusy || !targetLayerId || resolvedDrawerEvent.isMissing}
+                    onClick={() => void handleLinkToExistingMindspaceNode()}
+                    className="rounded border px-2.5 py-1.5 font-medium disabled:opacity-50"
+                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
+                  >
+                    Link to Selected Object
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1110,31 +1577,41 @@ export function CalendarView() {
                 Suspended by Day Off: {schedule.suspendedByDay?.[anchorDate]?.join(', ')}
               </div>
             )}
-            {(schedule.days[anchorDate] ?? []).map((slot, idx) => (
-              <div
-                key={`${slot.activityId}-${slot.startTime}-${idx}`}
-                className="rounded-lg border-l-4 border p-3 text-xs flex items-center justify-between gap-2"
-                style={{
-                  borderColor: 'var(--border-subtle)',
-                  borderLeftColor: argbToCssHex(slot.colorHex),
-                  backgroundColor: 'var(--bg-canvas)',
-                }}
-              >
-                <div>
-                  <div className="font-semibold">
-                    {slot.title}
-                    {slot.blockLabel ? ` · ${slot.blockLabel}` : ''}
+            {(schedule.days[anchorDate] ?? []).map((slot, idx) => {
+              const parentAct = activities.find((a) => a.activityId === slot.activityId);
+              return (
+                <div
+                  key={`${slot.activityId}-${slot.startTime}-${idx}`}
+                  className="rounded-lg border-l-4 border p-3 text-xs flex items-center justify-between gap-2"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    borderLeftColor: argbToCssHex(slot.colorHex),
+                    backgroundColor: 'var(--bg-canvas)',
+                  }}
+                >
+                  <div>
+                    <div className="font-semibold">
+                      {slot.title}
+                      {slot.blockLabel ? ` · ${slot.blockLabel}` : ''}
+                    </div>
+                    <div className="opacity-75">
+                      {slot.startTime} – {slot.endTime}
+                      {slot.location ? ` · ${slot.location}` : ''}
+                    </div>
                   </div>
-                  <div className="opacity-75">
-                    {slot.startTime} – {slot.endTime}
-                    {slot.location ? ` · ${slot.location}` : ''}
+                  <div className="flex items-center gap-1.5">
+                    {renderMindspaceButton(
+                      'mihogar_activity',
+                      String(slot.activityId),
+                      parentAct?.linkedMindspaceRefs,
+                    )}
+                    <span className="rounded px-1.5 py-0.5 text-[10px] font-medium" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                      {slot.isLunchCut ? 'LUNCH' : slot.activityType}
+                    </span>
                   </div>
                 </div>
-                <span className="rounded px-1.5 py-0.5 text-[10px] font-medium" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-                  {slot.isLunchCut ? 'LUNCH' : slot.activityType}
-                </span>
-              </div>
-            ))}
+              );
+            })}
             {(schedule.days[anchorDate] ?? []).length === 0 && (
               <p className="text-xs py-4 text-center" style={{ color: 'var(--text-muted)' }}>
                 No scheduled activity blocks on {anchorDate}.
@@ -1193,12 +1670,19 @@ export function CalendarView() {
                   {dayOffs.map((off) => (
                     <div
                       key={`off-${off.dayOffId}`}
-                      className="rounded px-1.5 py-1 text-[11px] border"
+                      className="rounded px-1.5 py-1 text-[11px] border space-y-1"
                       style={{ borderColor: '#f59e0b', backgroundColor: 'rgba(245, 158, 11, 0.12)' }}
                     >
                       <div className="font-medium truncate">{off.title}</div>
-                      <div className="opacity-75">
-                        {off.isFullDay ? 'Full day off' : `${off.startTimeText}-${off.endTimeText}`}
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="opacity-75">
+                          {off.isFullDay ? 'Full day off' : `${off.startTimeText}-${off.endTimeText}`}
+                        </span>
+                        {renderMindspaceButton(
+                          'mihogar_day_off',
+                          String(off.dayOffId),
+                          off.linkedMindspaceRefs,
+                        )}
                       </div>
                     </div>
                   ))}
@@ -1209,25 +1693,35 @@ export function CalendarView() {
                     </div>
                   )}
 
-                  {daySlots.map((slot, idx) => (
-                    <div
-                      key={`${slot.activityId}-${slot.startTime}-${idx}`}
-                      className="rounded border-l-2 px-1.5 py-1 text-[11px]"
-                      style={{
-                        borderLeftColor: argbToCssHex(slot.colorHex),
-                        backgroundColor: 'var(--bg-elevated)',
-                      }}
-                    >
-                      <div className="font-medium truncate">
-                        {slot.title}
-                        {slot.blockLabel ? ` · ${slot.blockLabel}` : ''}
+                  {daySlots.map((slot, idx) => {
+                    const parentAct = activities.find((a) => a.activityId === slot.activityId);
+                    return (
+                      <div
+                        key={`${slot.activityId}-${slot.startTime}-${idx}`}
+                        className="rounded border-l-2 px-1.5 py-1 text-[11px] space-y-1"
+                        style={{
+                          borderLeftColor: argbToCssHex(slot.colorHex),
+                          backgroundColor: 'var(--bg-elevated)',
+                        }}
+                      >
+                        <div className="font-medium truncate">
+                          {slot.title}
+                          {slot.blockLabel ? ` · ${slot.blockLabel}` : ''}
+                        </div>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="opacity-75 truncate">
+                            {slot.startTime}–{slot.endTime}
+                            {slot.location ? ` · ${slot.location}` : ''}
+                          </span>
+                          {renderMindspaceButton(
+                            'mihogar_activity',
+                            String(slot.activityId),
+                            parentAct?.linkedMindspaceRefs,
+                          )}
+                        </div>
                       </div>
-                      <div className="opacity-75">
-                        {slot.startTime}–{slot.endTime}
-                        {slot.location ? ` · ${slot.location}` : ''}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
 
                   {dayTasks.map((t) => (
                     <div
@@ -1238,13 +1732,16 @@ export function CalendarView() {
                       <span className={t.isCompleted ? 'line-through opacity-60 truncate' : 'truncate'}>
                         ☑ {t.title}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => void handleCompleteTask(t)}
-                        className="text-[10px] underline shrink-0"
-                      >
-                        {t.isCompleted ? 'Undo' : 'Done'}
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {renderMindspaceButton('mihogar_task', String(t.taskId), t.linkedMindspaceRefs)}
+                        <button
+                          type="button"
+                          onClick={() => void handleCompleteTask(t)}
+                          className="text-[10px] underline shrink-0"
+                        >
+                          {t.isCompleted ? 'Undo' : 'Done'}
+                        </button>
+                      </div>
                     </div>
                   ))}
 
@@ -1255,13 +1752,16 @@ export function CalendarView() {
                       style={{ borderColor: 'var(--border-subtle)' }}
                     >
                       <span className="truncate">🧹 {c.title}</span>
-                      <button
-                        type="button"
-                        onClick={() => void handleCompleteChore(c, dateIso)}
-                        className="text-[10px] underline shrink-0"
-                      >
-                        Mark Done
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {renderMindspaceButton('mihogar_chore', String(c.choreId), c.linkedMindspaceRefs)}
+                        <button
+                          type="button"
+                          onClick={() => void handleCompleteChore(c, dateIso)}
+                          className="text-[10px] underline shrink-0"
+                        >
+                          Mark Done
+                        </button>
+                      </div>
                     </div>
                   ))}
 
@@ -1269,7 +1769,7 @@ export function CalendarView() {
                     <div
                       key={`fin-${dl.id}`}
                       data-paid={dl.isPaid ? 'true' : 'false'}
-                      className="rounded border px-1.5 py-1 text-[11px]"
+                      className="rounded border px-1.5 py-1 text-[11px] space-y-1"
                       style={{
                         borderColor: dl.isPaid ? 'var(--success)' : '#ef4444',
                         backgroundColor: dl.isPaid
@@ -1281,6 +1781,9 @@ export function CalendarView() {
                       <div className="flex items-center justify-between text-[10px] opacity-85">
                         <span>${dl.amountClp.toLocaleString('es-CL')} {dl.currency}</span>
                         <span>{dl.isPaid ? 'Paid' : 'Unpaid'}</span>
+                      </div>
+                      <div className="flex justify-end">
+                        {renderMindspaceButton('finance_deadline', dl.id, dl.linkedMindspaceRefs)}
                       </div>
                     </div>
                   ))}
@@ -1403,14 +1906,17 @@ export function CalendarView() {
                       </div>
                     </div>
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteTask(t)}
-                    className="rounded border px-2 py-1"
-                    style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
-                  >
-                    Delete
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {renderMindspaceButton('mihogar_task', String(t.taskId), t.linkedMindspaceRefs)}
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteTask(t)}
+                      className="rounded border px-2 py-1"
+                      style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
+                    >
+                      Delete
+                    </button>
+                  </div>
                 </div>
               ))
             )}
@@ -1446,6 +1952,11 @@ export function CalendarView() {
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
+                        {renderMindspaceButton(
+                          'mihogar_chore',
+                          String(c.choreId),
+                          c.linkedMindspaceRefs,
+                        )}
                         <button
                           type="button"
                           onClick={() => void handleCompleteChore(c)}
@@ -1518,15 +2029,18 @@ export function CalendarView() {
                           {dl.dueDateIso} · ${dl.amountClp.toLocaleString('es-CL')} {dl.currency}
                         </div>
                       </div>
-                      <span
-                        className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                        style={{
-                          backgroundColor: dl.isPaid ? 'rgba(16,185,129,0.16)' : 'rgba(239,68,68,0.16)',
-                          color: dl.isPaid ? 'var(--success)' : 'var(--danger)',
-                        }}
-                      >
-                        {dl.isPaid ? 'Paid' : 'Unpaid'}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {renderMindspaceButton('finance_deadline', dl.id, dl.linkedMindspaceRefs)}
+                        <span
+                          className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                          style={{
+                            backgroundColor: dl.isPaid ? 'rgba(16,185,129,0.16)' : 'rgba(239,68,68,0.16)',
+                            color: dl.isPaid ? 'var(--success)' : 'var(--danger)',
+                          }}
+                        >
+                          {dl.isPaid ? 'Paid' : 'Unpaid'}
+                        </span>
+                      </div>
                     </div>
                   ))
                 )}
@@ -1572,23 +2086,29 @@ export function CalendarView() {
                   <span className="truncate">
                     🧹 {c.title} (due {c.nextDueDateIso})
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleCompleteChore(c)}
-                    className="underline shrink-0"
-                  >
-                    Mark Done
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {renderMindspaceButton('mihogar_chore', String(c.choreId), c.linkedMindspaceRefs)}
+                    <button
+                      type="button"
+                      onClick={() => void handleCompleteChore(c)}
+                      className="underline shrink-0"
+                    >
+                      Mark Done
+                    </button>
+                  </div>
                 </div>
               ))}
               {daysOff.slice(0, 4).map((d) => (
                 <div
                   key={`sum-off-${d.dayOffId}`}
-                  className="rounded border px-2.5 py-1.5"
+                  className="rounded border px-2.5 py-1.5 flex items-center justify-between gap-2"
                   style={{ borderColor: '#f59e0b', backgroundColor: 'rgba(245, 158, 11, 0.08)' }}
                 >
-                  {d.title} ({d.startDateIso}
-                  {d.isFullDay ? ' · full day' : ` · ${d.startTimeText}-${d.endTimeText}`})
+                  <span className="truncate">
+                    {d.title} ({d.startDateIso}
+                    {d.isFullDay ? ' · full day' : ` · ${d.startTimeText}-${d.endTimeText}`})
+                  </span>
+                  {renderMindspaceButton('mihogar_day_off', String(d.dayOffId), d.linkedMindspaceRefs)}
                 </div>
               ))}
             </div>

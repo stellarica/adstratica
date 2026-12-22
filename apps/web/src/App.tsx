@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
+import { androidOtaUpdater } from './api/nativeUpdaters';
+import { isCapacitorShell } from './api/tokenStorage';
+import { PublicShareView } from './modules/publishing/PublicShareView';
 import { MODULE_MANIFESTS } from './modules/registry';
 import { AppLayout } from './shell/AppLayout';
 import { AuthGate } from './shell/AuthGate';
@@ -14,6 +17,16 @@ function readHashRoute(): string {
   return pathOnly.startsWith('/') ? pathOnly : `/${pathOnly}`;
 }
 
+function extractPublicShareSlug(route: string): string | null {
+  const match = /^\/share\/([^/]+)\/?$/.exec(route);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]!);
+  } catch {
+    return match[1]!;
+  }
+}
+
 export function App() {
   const [route, setRoute] = useState<string>(() => readHashRoute());
 
@@ -21,6 +34,12 @@ export function App() {
     const onHashChange = () => setRoute(readHashRoute());
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  useEffect(() => {
+    if (isCapacitorShell()) {
+      void androidOtaUpdater.confirmBundleHealthy();
+    }
   }, []);
 
   const navigate = useCallback((nextRoute: string) => {
@@ -33,6 +52,15 @@ export function App() {
         : pathOnly,
     );
   }, []);
+
+  const publicShareSlug = extractPublicShareSlug(route);
+  if (publicShareSlug) {
+    return (
+      <ThemeProvider>
+        <PublicShareView slug={publicShareSlug} />
+      </ThemeProvider>
+    );
+  }
 
   const activeModule = MODULE_MANIFESTS.find((m) => m.route === route) ?? MODULE_MANIFESTS[0];
   const isSettings = route === '/settings';

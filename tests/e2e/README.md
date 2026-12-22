@@ -31,7 +31,7 @@ This directory implements the opaque-box, requirement-driven 4-tier E2E test har
 ## CLI Usage
 
 ```bash
-# List all 180 planned test IDs deterministically
+# List all 268 planned test IDs deterministically
 python3 tests/e2e/run_e2e.py --list
 
 # Filter catalog by tier or feature
@@ -50,7 +50,7 @@ python3 tests/e2e/run_e2e.py --tier 1 --junit-xml reports/t1.xml --report-json r
 
 ## Layout
 - `config.py` — `E2EConfig.from_env()`
-- `registry.py` — 180-test catalog (`TestCaseMeta`) & invariant checks
+- `registry.py` — 268-test catalog (`TestCaseMeta`: `T1=117, T2=119, T3=20, T4=12`) & invariant checks
 - `conftest.py` — Pytest fixtures (`temp_vault`, `mock_mihogar`, `mock_copilot`, `api_client`, `authed_client`, `clean_page`, `mobile_page`)
 - `fixtures/` — `mock_mihogar.py`, `mock_copilot.py`, `audio_gen.py`, `vault_seed.py`
 - `helpers/` — `api_client.py`, `playwright_helper.py`, `pdf_helper.py`

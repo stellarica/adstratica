@@ -1,9 +1,11 @@
-"""Tier 4 real-world end-to-end application scenario tests (T4-01 .. T4-08)."""
+"""Tier 4 real-world end-to-end application scenario tests (T4-01 .. T4-12)."""
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -16,6 +18,7 @@ import tempfile
 import time
 from typing import Any, Callable, Iterator
 from urllib.parse import quote, urlparse
+import uuid
 import zipfile
 
 import httpx
@@ -1641,3 +1644,637 @@ def test_t4_08_multi_platform_build_parity_and_sync_recovery(
     with mock_mihogar.repo.lock:
         final_items = mock_mihogar.repo.state["homes"]["depto_principal"]["inventoryObjects"]
         assert all(i["inventoryId"] != 101 for i in final_items)
+
+
+# =============================================================================
+# T4-09: Public Portfolio Share over Simulated Tunnel (Calendar + Diagram + Manim + Isolation)
+# =============================================================================
+@pytest.mark.tier4
+@pytest.mark.host_only
+@pytest.mark.feature("F15")
+@pytest.mark.feature("F16")
+@pytest.mark.feature("F17")
+@pytest.mark.feature("F18")
+@pytest.mark.feature("F1")
+def test_t4_09_public_portfolio_share_simulated_tunnel_e2e(
+    authed_client: AdstraticaApiClient,
+    api_client: AdstraticaApiClient,
+    browser_instance: Any,
+    e2e_config: E2EConfig,
+    tmp_path: Path,
+) -> None:
+    suffix = uuid.uuid4().hex[:6]
+    layer_id = _extract_id(
+        authed_client.post("/api/v1/mindspace/layers", json={"name": f"Portfolio-{suffix}"}).json(),
+        "id",
+        "layerId",
+    )
+
+    assert authed_client.post(
+        f"/api/v1/mindspace/layers/{layer_id}/calendar-nodes",
+        json={
+            "createEvent": {
+                "sourceKind": "mihogar_activity",
+                "title": f"Keynote Talk {suffix}",
+                "activityType": "CLASS",
+                "startDateIso": "2026-12-30",
+                "startTimeText": "14:00",
+                "endTimeText": "15:00",
+            },
+            "x": 80,
+            "y": 80,
+        },
+    ).status_code in (200, 201)
+
+    diag_doc = {
+        "schemaVersion": 1,
+        "kind": "adstratica-diagram",
+        "id": f"diag_t4_09_{suffix}",
+        "title": f"Edge Topology {suffix}",
+        "gridSize": 20,
+        "snapToGrid": True,
+        "viewport": {"x": 0, "y": 0, "zoom": 1},
+        "nodes": [
+            {
+                "id": "n_cf",
+                "stencil": "api-gateway",
+                "category": "network",
+                "x": 60,
+                "y": 80,
+                "width": 160,
+                "height": 80,
+                "label": f"CloudflareTunnel_{suffix}",
+            }
+        ],
+        "connectors": [],
+    }
+    assert authed_client.post(
+        f"/api/v1/mindspace/layers/{layer_id}/diagrams",
+        json={"title": f"Edge Topology {suffix}", "doc": diag_doc, "x": 380, "y": 80},
+    ).status_code in (200, 201)
+
+    manim_code = (
+        "from manim import *\n\n"
+        f"class PortfolioAnim{suffix}(Scene):\n"
+        "    def construct(self):\n"
+        "        self.play(Create(Circle(color=BLUE)))\n"
+    )
+    m_res = authed_client.post(
+        "/api/v1/mindspace/manim/render",
+        json={
+            "code": manim_code,
+            "quality": "ql",
+            "format": "mp4",
+            "approved": True,
+            "codeHash": hashlib.sha256(manim_code.encode("utf-8")).hexdigest(),
+        },
+    )
+    assert m_res.status_code in (200, 202), m_res.text
+    cache_key = (
+        m_res.json()["artifact"]["cacheKey"]
+        if m_res.status_code == 200
+        else _poll_until(
+            lambda: (
+                lambda r: r if r["status"] in ("completed", "failed", "cancelled") else None
+            )(authed_client.get(f"/api/v1/mindspace/manim/jobs/{m_res.json()['jobId']}").json()["job"]),
+            timeout_s=90.0,
+            desc="T4-09 Manim render",
+        )["artifact"]["cacheKey"]
+    )
+    m_node = authed_client.post(
+        "/api/v1/mindspace/nodes",
+        json={
+            "layerId": layer_id,
+            "type": "text",
+            "label": f"Anim_{suffix}",
+            "text": manim_code,
+            "x": 80,
+            "y": 340,
+            "extra": {"adstraticaKind": "manim", "manimCacheKey": cache_key, "manimSceneName": f"PortfolioAnim{suffix}"},
+        },
+    ).json()
+    m_node_id = _extract_id(m_node, "id")
+
+    # Hidden Z-note & PDF export verification
+    assert authed_client.post(
+        "/api/v1/mindspace/znotes",
+        json={"layerId": layer_id, "targetId": m_node_id, "text": f"PRIVATE_NOTE_{suffix}", "visible": False},
+    ).status_code in (200, 201)
+    pdf_res = authed_client.post("/api/v1/mindspace/export/pdf", json={"mode": "layer", "layerId": layer_id})
+    assert pdf_res.status_code == 200
+    insp = verify_pdf_bytes(pdf_res.content, tmp_path, name=f"t4_09_{suffix}.pdf")
+    assert_pdf_contains(insp, f"Keynote Talk {suffix}", f"CloudflareTunnel_{suffix}")
+    assert_pdf_non_blank(insp)
+
+    passphrase = f"TunnelPass_{suffix}"
+    share = authed_client.post(
+        "/api/v1/publishing/shares",
+        json={"layerId": layer_id, "title": f"Portfolio {suffix}", "passphrase": passphrase},
+    ).json()["share"]
+    slug = share["slug"]
+
+    try:
+        # Anonymous tunnel visitor cannot access private endpoints
+        assert api_client.get("/api/v1/vault/notes", include_auth=False, cf_ip=next_isolated_cf_ip()).status_code == 401
+        assert api_client.get(f"/api/v1/public/shares/{slug}", include_auth=False).status_code in (401, 403)
+
+        # Anonymous Playwright browser unlocks & renders cleanly
+        from helpers.playwright_helper import expect_clean_page, new_context_and_page
+
+        ctx, anon_page, tracker = new_context_and_page(
+            browser_instance,
+            e2e_config,
+            mobile=False,
+            base_url=e2e_config.base_url,
+            cf_ip=next_isolated_cf_ip(),
+        )
+        try:
+            with expect_clean_page(anon_page, tracker):
+                anon_page.goto(f"{e2e_config.base_url}/#/share/{slug}", wait_until="domcontentloaded")
+                anon_page.get_by_test_id("public-share-passphrase-input").fill(passphrase)
+                anon_page.get_by_test_id("public-share-unlock-btn").click()
+                anon_page.get_by_test_id("public-share-view").wait_for(state="visible", timeout=e2e_config.timeout_ms)
+                anon_page.get_by_text(f"Keynote Talk {suffix}", exact=False).first.wait_for(
+                    state="visible", timeout=e2e_config.timeout_ms
+                )
+                anon_page.get_by_text(f"CloudflareTunnel_{suffix}", exact=False).first.wait_for(
+                    state="visible", timeout=e2e_config.timeout_ms
+                )
+                assert f"PRIVATE_NOTE_{suffix}" not in anon_page.locator("body").inner_text()
+                tracker.console_errors[:] = [
+                    e
+                    for e in tracker.console_errors
+                    if not (
+                        "Failed to load resource:" in e
+                        and ("401 (Unauthorized)" in e or "403 (Forbidden)" in e)
+                    )
+                ]
+        finally:
+            ctx.close()
+    finally:
+        authed_client.delete(f"/api/v1/publishing/shares/{share['id']}")
+
+
+# =============================================================================
+# T4-10: Discord Community + DID System Sync -> Relationships Network + Mind Space
+# =============================================================================
+@pytest.mark.tier4
+@pytest.mark.host_only
+@pytest.mark.feature("F19")
+@pytest.mark.feature("F20")
+@pytest.mark.feature("F7")
+@pytest.mark.feature("F9")
+def test_t4_10_discord_did_relationships_mindspace_e2e(
+    authed_client: AdstraticaApiClient,
+    temp_vault: SeededVault,
+    clean_page: Page,
+    e2e_config: E2EConfig,
+    tmp_path: Path,
+) -> None:
+    suffix = uuid.uuid4().hex[:6]
+    a1 = authed_client.post(
+        "/api/v1/did/alters",
+        json={"name": f"NovaAlter-{suffix}", "pronouns": "they/them", "color": "#38bdf8"},
+    ).json()
+    sync = authed_client.post("/api/v1/relationships/self/sync-did", json={}).json()
+    nova_mem = next(m for m in sync["members"] if m["didMemberId"] == a1["id"])
+
+    layer_id = _extract_id(
+        authed_client.post("/api/v1/mindspace/layers", json={"name": f"T4-10-Layer-{suffix}"}).json(),
+        "id",
+        "layerId",
+    )
+    note_rel = f"discord/t4_10_{suffix}.md"
+
+    mock_agy = tmp_path / "mock-agy-t4-10.mjs"
+    mock_agy.write_text(
+        f"""#!/usr/bin/env node
+const args = process.argv.slice(2);
+const p = args[args.indexOf('-p') + 1] || '';
+if (p.includes('Person Profile Editing Copilot')) {{
+  console.log(JSON.stringify({{
+    structured_output: {{
+      summary: 'Nova alter update.',
+      proposals: [{{
+        targetEntityId: null,
+        targetEntityName: {json.dumps(f"NovaAlter-{suffix}")},
+        targetMemberId: {json.dumps(nova_mem["id"])},
+        discordUserId: '777888999000',
+        discordUsername: 'nova_sys',
+        confidence: 0.96,
+        rationale: 'Shared status in DM.',
+        sourceMessageIds: ['m_t4_10_prof'],
+        diff: {{
+          pronouns: 'she/they',
+          notesAppend: 'T4_10_DISCORD_MEMBER_SYNCED',
+          facts: ['Draws maps'],
+          aliases: ['Nova'],
+          groupLinks: ['System Friends'],
+          relationshipHints: []
+        }}
+      }}]
+    }}
+  }}));
+}} else {{
+  console.log(JSON.stringify({{
+    structured_output: {{
+      notes: '- T4_10_MINDSPACE_NOTE_{suffix}',
+      summary: 'Saved.',
+      cues: [],
+      entities: []
+    }}
+  }}));
+}}
+""",
+        encoding="utf-8",
+    )
+    mock_agy.chmod(0o755)
+    prev_cfg = authed_client.get("/api/v1/copilot/config").json()
+    authed_client.put("/api/v1/copilot/config", json={"agyBin": str(mock_agy)})
+    try:
+        # 1. Discord note_taking -> Mind Space node
+        n_ing = authed_client.post(
+            "/api/v1/discord/ingest",
+            json={
+                "source": "firefox_extension",
+                "mode": "note_taking",
+                "targetNotePath": note_rel,
+                "targetLayerId": layer_id,
+                "messages": [
+                    {
+                        "messageId": f"m_t4_10_note_{suffix}",
+                        "channelId": "c1",
+                        "authorId": "u1",
+                        "authorUsername": "nova_sys",
+                        "content": "Capture note for Mind Space",
+                        "timestampMs": int(time.time() * 1000),
+                    }
+                ],
+            },
+        )
+        assert n_ing.status_code == 201
+        assert len(n_ing.json()["job"]["summary"].get("noteNodeIds", [])) >= 1
+        assert f"T4_10_MINDSPACE_NOTE_{suffix}" in (temp_vault.vault_dir / note_rel).read_text(encoding="utf-8")
+
+        # 2. Discord person_profile_editing -> member diff -> approve
+        p_ing = authed_client.post(
+            "/api/v1/discord/ingest",
+            json={
+                "source": "manual",
+                "mode": "person_profile_editing",
+                "autoApplyProfileDiffs": False,
+                "messages": [
+                    {
+                        "messageId": f"m_t4_10_prof_{suffix}",
+                        "channelId": "dm1",
+                        "isDm": True,
+                        "authorId": "777888999000",
+                        "authorUsername": "nova_sys",
+                        "content": "Pronouns she/they, draws maps.",
+                        "timestampMs": int(time.time() * 1000),
+                    }
+                ],
+            },
+        )
+        assert p_ing.status_code == 201
+        prop_id = p_ing.json()["proposals"][0]["id"]
+        assert authed_client.post(f"/api/v1/discord/proposals/{prop_id}/approve", json={}).status_code == 200
+        mem_after = authed_client.get(f"/api/v1/relationships/members/{nova_mem['id']}").json()
+        assert "T4_10_DISCORD_MEMBER_SYNCED" in (mem_after.get("notes") or "")
+
+        # 3. Verify Relationships Network View renders expanded Self System member in UI
+        login_owner_ui(
+            clean_page,
+            e2e_config.base_url,
+            e2e_config.owner_password,
+            totp_secret=e2e_config.totp_secret,
+            username=_owner_username(e2e_config),
+            display_name=_owner_display_name(e2e_config),
+            timeout_ms=e2e_config.timeout_ms,
+        )
+        _open_module(clean_page, "relationships", e2e_config.timeout_ms, base_url=e2e_config.base_url)
+        clean_page.get_by_test_id("mode-network-btn").click()
+        clean_page.get_by_test_id("expand-all-systems-btn").click()
+        clean_page.get_by_test_id(f"network-member-node-{nova_mem['id']}").wait_for(
+            state="visible", timeout=e2e_config.timeout_ms
+        )
+    finally:
+        authed_client.put("/api/v1/copilot/config", json={"agyBin": prev_cfg.get("agyBin") or ""})
+
+
+# =============================================================================
+# T4-11: Recorded Session Audio Upload (MP3/OGG) -> Live SSE -> Vault Markers -> 0 Audio Leftovers
+# =============================================================================
+@pytest.mark.tier4
+@pytest.mark.host_only
+@pytest.mark.feature("F21")
+@pytest.mark.feature("F13")
+@pytest.mark.feature("F14")
+@pytest.mark.feature("F2")
+def test_t4_11_recorded_session_audio_upload_sse_markers_zero_leftovers(
+    authed_client: AdstraticaApiClient,
+    temp_vault: SeededVault,
+    clean_page: Page,
+    live_whisper_url: str,
+    e2e_config: E2EConfig,
+    tmp_path: Path,
+) -> None:
+    tmp_root = Path(tempfile.gettempdir())
+    prefixes = ("adstratica-copilot-upload-", "adstratica-copilot-batch-", "adstratica-daemon-upload-")
+    before_temps = {p.name for p in tmp_root.iterdir() if p.name.startswith(prefixes)}
+
+    suffix = uuid.uuid4().hex[:6]
+    note_rel = f"sessions/t4_11_{suffix}.md"
+    _upsert_vault_note(authed_client, note_rel, f"# Session {suffix}\n\nUSER_PREFACE_T4_11_{suffix}\n")
+
+    mp3_path = tmp_path / f"session_{suffix}.mp3"
+    ffmpeg_bin = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
+    if e2e_config.run_live_llm:
+        espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
+        assert espeak_bin
+        raw_wav = tmp_path / "speech.wav"
+        subprocess.run(
+            [espeak_bin, "-s", "145", "-w", str(raw_wav), "Archmage Solen met Lady Elara at the Obsidian Gate."],
+            check=True,
+            timeout=15,
+        )
+        subprocess.run(
+            [ffmpeg_bin, "-y", "-v", "error", "-i", str(raw_wav), "-c:a", "libmp3lame", "-b:a", "96k", str(mp3_path)],
+            check=True,
+            timeout=15,
+        )
+    else:
+        subprocess.run(
+            [ffmpeg_bin, "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1.2", "-c:a", "libmp3lame", "-b:a", "64k", str(mp3_path)],
+            check=True,
+            timeout=15,
+        )
+
+    mock_agy = tmp_path / "mock-agy-t4-11.mjs"
+    mock_agy.write_text(
+        f"""#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args.includes('--json-schema')) {{
+  console.log(JSON.stringify({{
+    structured_output: {{
+      notes: '- Party met [[Lady Elara]] at the [[Obsidian Gate]].',
+      rollingSummary: 'Met Lady Elara.',
+      cues: [],
+      entities: [{{ name: 'Obsidian Gate', type: 'Location', aliases: [], summary: 'Portal.' }}]
+    }}
+  }}));
+}} else {{
+  console.log(JSON.stringify({{ response: '## Recap\\n- Obsidian Gate reached.' }}));
+}}
+""",
+        encoding="utf-8",
+    )
+    mock_agy.chmod(0o755)
+    prev_cfg = authed_client.get("/api/v1/copilot/config").json()
+    authed_client.put(
+        "/api/v1/copilot/config",
+        json={
+            "whisperUrl": live_whisper_url,
+            "agyBin": "/home/prime/.local/bin/agy" if e2e_config.run_live_llm else str(mock_agy),
+        },
+    )
+    try:
+        login_owner_ui(
+            clean_page,
+            e2e_config.base_url,
+            e2e_config.owner_password,
+            totp_secret=e2e_config.totp_secret,
+            username=_owner_username(e2e_config),
+            display_name=_owner_display_name(e2e_config),
+            timeout_ms=e2e_config.timeout_ms,
+        )
+        _open_module(clean_page, "copilot", e2e_config.timeout_ms, base_url=e2e_config.base_url)
+        clean_page.get_by_test_id("copilot-upload-target-note").fill(note_rel)
+        clean_page.get_by_test_id("copilot-upload-file-input").set_input_files(str(mp3_path))
+        clean_page.get_by_test_id("copilot-upload-submit-btn").click()
+        clean_page.wait_for_function(
+            "() => (document.querySelector('[data-testid=\"copilot-upload-stage-label\"]')?.textContent || '').includes('Done')",
+            timeout=150_000,
+        )
+
+        md = (temp_vault.vault_dir / note_rel).read_text(encoding="utf-8")
+        assert f"USER_PREFACE_T4_11_{suffix}" in md
+        assert "ADSTRATICA:COPILOT_NOTES:START" in md
+        assert scan_audio_files(temp_vault.root) == []
+    finally:
+        authed_client.put(
+            "/api/v1/copilot/config",
+            json={"whisperUrl": prev_cfg.get("whisperUrl") or "", "agyBin": prev_cfg.get("agyBin") or ""},
+        )
+
+    after_temps = {p.name for p in tmp_root.iterdir() if p.name.startswith(prefixes)}
+    assert after_temps - before_temps == set()
+
+
+# =============================================================================
+# T4-12: Signed OTA Release Staging, Feed Verification, SHA-256 Parity & Rollback Drill
+# =============================================================================
+@pytest.mark.tier4
+@pytest.mark.host_only
+@pytest.mark.feature("F22")
+@pytest.mark.feature("F3")
+@pytest.mark.feature("F13")
+def test_t4_12_signed_ota_release_feeds_parity_and_rollback_drill(
+    authed_client: AdstraticaApiClient,
+    api_client: AdstraticaApiClient,
+    e2e_config: E2EConfig,
+    tmp_path: Path,
+) -> None:
+    signer_cli = REPO_ROOT / "apps" / "server" / "dist" / "modules" / "updates" / "releaseSignerCli.js"
+    assert signer_cli.exists()
+
+    kp = json.loads(
+        subprocess.run(
+            ["node", str(signer_cli), "keygen", "--out-dir", str(tmp_path / "keys")],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    )
+    prev_status = authed_client.get("/api/v1/updates/status").json()
+    releases_root = Path(e2e_config.db_path).parent / "releases" if e2e_config.db_path else (REPO_ROOT / "releases")
+    stable_dir = releases_root / "stable"
+    had_existing = stable_dir.exists()
+    bak_dir = releases_root / f".bak_t4_12_{uuid.uuid4().hex[:6]}"
+    if had_existing:
+        shutil.move(str(stable_dir), str(bak_dir))
+
+    try:
+        for sub in ("server", "desktop", "android", "firefox"):
+            (stable_dir / "artifacts" / sub).mkdir(parents=True, exist_ok=True)
+
+        import tarfile
+
+        srv_tar = stable_dir / "artifacts" / "server" / "adstratica-server-9.8.0.tar.gz"
+        tar_stage = tmp_path / "tar_stage"
+        (tar_stage / "apps" / "server" / "dist").mkdir(parents=True, exist_ok=True)
+        (tar_stage / "apps" / "server" / "dist" / "index.js").write_text("// stub 9.8.0\n", encoding="utf-8")
+        (tar_stage / "services" / "copilot" / "adstratica_copilot").mkdir(parents=True, exist_ok=True)
+        (tar_stage / "RELEASE_VERSION").write_text("9.8.0\n", encoding="utf-8")
+        (tar_stage / "services" / "copilot" / "adstratica_copilot" / "__init__.py").write_text(
+            'MARKER = "v9.8.0"\n', encoding="utf-8"
+        )
+        with tarfile.open(srv_tar, "w:gz") as tf:
+            for p in tar_stage.rglob("*"):
+                tf.add(p, arcname=p.relative_to(tar_stage))
+
+        web_dist_bytes = b"WEBDIST_980"
+        (stable_dir / "artifacts" / "desktop" / "adstratica_9.8.0_amd64.AppImage").write_bytes(b"DESKTOP_980")
+        (stable_dir / "artifacts" / "android" / "web-dist.zip").write_bytes(web_dist_bytes)
+        (stable_dir / "artifacts" / "android" / "adstratica-9.8.0.apk").write_bytes(b"APK_980")
+        (stable_dir / "artifacts" / "firefox" / "adstratica-discord-bridge-9.8.0.xpi").write_bytes(b"XPI_980")
+
+        subprocess.run(
+            [
+                "node",
+                str(signer_cli),
+                "manifest",
+                "--out-dir",
+                str(stable_dir),
+                "--version",
+                "9.8.0",
+                "--channel",
+                "stable",
+                "--signing-key",
+                kp["privateKeyBase64"],
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        # Verify SHA256SUMS + releaseSignerCli verify-archive on staged server archive
+        assert subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=str(stable_dir), capture_output=True).returncode == 0
+        srv_sig = srv_tar.with_suffix(".gz.sig").read_text(encoding="utf-8").strip()
+        srv_sha = hashlib.sha256(srv_tar.read_bytes()).hexdigest()
+        assert subprocess.run(
+            [
+                "node",
+                str(signer_cli),
+                "verify-archive",
+                "--archive",
+                str(srv_tar),
+                "--sha256",
+                srv_sha,
+                "--signature",
+                srv_sig,
+                "--public-key",
+                kp["publicKeyBase64"],
+            ],
+            capture_output=True,
+        ).returncode == 0
+
+        authed_client.put(
+            "/api/v1/updates/config",
+            json={"channel": "stable", "upstreamUrl": "local://releases", "publicKeyBase64": kp["publicKeyBase64"]},
+        )
+        chk = authed_client.post("/api/v1/updates/check", json={})
+        assert chk.status_code == 200 and chk.json()["latestVersion"] == "9.8.0"
+        feed_tok = chk.json()["feedToken"]
+
+        assert api_client.get(f"/api/v1/updates/feeds/tauri/linux/x86_64/0.1.0?token={feed_tok}", include_auth=False).status_code == 200
+        assert api_client.get(f"/api/v1/updates/feeds/android?token={feed_tok}", include_auth=False).status_code == 200
+        assert api_client.get(f"/api/v1/updates/feeds/firefox/updates.json?token={feed_tok}", include_auth=False).status_code == 200
+        dl_web = api_client.get(f"/api/v1/updates/artifacts/android/web-dist.zip?token={feed_tok}", include_auth=False)
+        assert dl_web.status_code == 200
+        assert hashlib.sha256(dl_web.content).hexdigest() == hashlib.sha256(web_dist_bytes).hexdigest()
+
+        # Isolated ota-apply.sh rollback drill on simulated 503 health check
+        ota_apply = REPO_ROOT / "scripts" / "ota-apply.sh"
+        assert ota_apply.exists()
+        install_dir = tmp_path / "install_rb"
+        prev_dir = install_dir / "releases" / "release-0.1.0"
+        (prev_dir / "services" / "copilot" / "adstratica_copilot").mkdir(parents=True, exist_ok=True)
+        (prev_dir / "RELEASE_VERSION").write_text("0.1.0\n", encoding="utf-8")
+        (prev_dir / "services" / "copilot" / "adstratica_copilot" / "__init__.py").write_text('MARKER = "v0.1.0"\n', encoding="utf-8")
+        (install_dir / "current").symlink_to(prev_dir)
+
+        copilot_live = tmp_path / "copilot_rb"
+        (copilot_live / "adstratica_copilot").mkdir(parents=True, exist_ok=True)
+        (copilot_live / "adstratica_copilot" / "__init__.py").write_text('MARKER = "v0.1.0"\n', encoding="utf-8")
+
+        mock_systemctl = tmp_path / "mock-systemctl"
+        mock_systemctl.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        mock_systemctl.chmod(0o755)
+
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+
+        class _FailHealth(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(503)
+                self.end_headers()
+                self.wfile.write(b'{"status":"error"}')
+
+            def log_message(self, *_: Any) -> None:
+                return
+
+        hsrv = ThreadingHTTPServer(("127.0.0.1", 0), _FailHealth)
+        hport = hsrv.server_address[1]
+        ht = threading.Thread(target=hsrv.serve_forever, daemon=True)
+        ht.start()
+        try:
+            rb = subprocess.run(
+                [
+                    "bash",
+                    str(ota_apply),
+                    "--archive",
+                    str(srv_tar),
+                    "--signature",
+                    srv_sig,
+                    "--sha256",
+                    srv_sha,
+                    "--public-key",
+                    kp["publicKeyBase64"],
+                    "--backup-path",
+                    str(tmp_path / "backup_rb.db"),
+                    "--install-dir",
+                    str(install_dir),
+                    "--copilot-sync-dir",
+                    str(copilot_live),
+                    "--data-dir",
+                    str(tmp_path),
+                    "--version",
+                    "9.8.0",
+                    "--systemctl-bin",
+                    str(mock_systemctl),
+                    "--server-health-url",
+                    f"http://127.0.0.1:{hport}/api/v1/health",
+                    "--health-retries",
+                    "2",
+                    "--health-delay-sec",
+                    "0.05",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert rb.returncode == 75, f"Expected rollback exit 75, got {rb.returncode}:\n{rb.stdout}\n{rb.stderr}"
+            assert (install_dir / "current").resolve() == prev_dir.resolve()
+            assert 'MARKER = "v0.1.0"' in (copilot_live / "adstratica_copilot" / "__init__.py").read_text(encoding="utf-8")
+        finally:
+            hsrv.shutdown()
+            hsrv.server_close()
+
+        # Standalone copilot check on host (strictly required when run_host_sandbox is enabled)
+        copilot_bin = Path("/home/prime/.local/bin/ttrpg-copilot")
+        if e2e_config.run_host_sandbox:
+            assert copilot_bin.exists(), f"Missing standalone copilot CLI: {copilot_bin}"
+            assert subprocess.run([str(copilot_bin), "--check"], capture_output=True, timeout=20).returncode == 0
+    finally:
+        authed_client.put(
+            "/api/v1/updates/config",
+            json={
+                "channel": prev_status.get("channel", "stable"),
+                "upstreamUrl": prev_status.get("upstreamUrl", "local://releases"),
+                "publicKeyBase64": prev_status.get("publicKeyBase64") or kp["publicKeyBase64"],
+            },
+        )
+        shutil.rmtree(stable_dir, ignore_errors=True)
+        if had_existing and bak_dir.exists():
+            shutil.move(str(bak_dir), str(stable_dir))

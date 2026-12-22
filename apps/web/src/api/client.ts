@@ -1,4 +1,5 @@
 import type {
+  AndroidUpdateManifest,
   ApiErrorResponse,
   AuthLoginRequest,
   AuthLoginResponse,
@@ -7,11 +8,19 @@ import type {
   AuthUserDto,
   ChangePasswordRequest,
   HealthResponse,
+  ServerApplyRequest,
+  ServerApplyResponse,
   TotpConfirmResponse,
   TotpDisableRequest,
   TotpEnrollRequest,
   TotpEnrollResponse,
+  UpdateCheckRequest,
+  UpdateConfigPatchRequest,
+  UpdateHistoryResponse,
+  UpdateStatusResponse,
   VaultCanvasDto,
+  VaultDiagramDto,
+  VaultDiagramSummary,
   VaultLinkEdge,
   VaultNoteDto,
   VaultNoteSummary,
@@ -248,4 +257,40 @@ export const vaultApi = {
   sync: () => apiFetch<VaultSyncReport>('/api/v1/vault/sync', { method: 'POST' }),
   importTtrpg: () =>
     apiFetch<{ imported: number }>('/api/v1/vault/import-ttrpg', { method: 'POST' }),
+  listDiagrams: () => apiFetch<{ diagrams: VaultDiagramSummary[] }>('/api/v1/vault/diagrams'),
+  getDiagram: (relPath: string) =>
+    apiFetch<VaultDiagramDto>(`/api/v1/vault/diagrams/${encodeVaultRelPath(relPath)}`),
+  putDiagram: (relPath: string, doc: VaultDiagramDto['doc']) =>
+    apiFetch<VaultDiagramDto>(`/api/v1/vault/diagrams/${encodeVaultRelPath(relPath)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ doc }),
+    }),
+  deleteDiagram: (relPath: string) =>
+    apiFetch<{ ok: boolean }>(`/api/v1/vault/diagrams/${encodeVaultRelPath(relPath)}`, {
+      method: 'DELETE',
+    }),
+};
+
+export const updatesApi = {
+  status: () =>
+    apiFetch<UpdateStatusResponse>('/api/v1/updates/status', { skipAuthRedirect: true }),
+  updateConfig: (body: UpdateConfigPatchRequest) =>
+    apiFetch<UpdateStatusResponse>('/api/v1/updates/config', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  check: (body?: UpdateCheckRequest) =>
+    apiFetch<UpdateStatusResponse>('/api/v1/updates/check', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  applyServer: (body: ServerApplyRequest) =>
+    apiFetch<ServerApplyResponse>('/api/v1/updates/server/apply', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  history: (limit = 30) =>
+    apiFetch<UpdateHistoryResponse>(`/api/v1/updates/history?limit=${encodeURIComponent(String(limit))}`),
+  androidFeed: () =>
+    apiFetch<AndroidUpdateManifest | undefined>('/api/v1/updates/feeds/android'),
 };

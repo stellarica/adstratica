@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
+  AdstraticaDiagramDoc,
   FloatingZNote,
   FloatingZNoteCreateRequest,
   FloatingZNoteTargetType,
@@ -8,8 +9,10 @@ import type {
   JsonCanvasDocument,
   JsonCanvasEdge,
   JsonCanvasNode,
+  MindspaceCreateDiagramNodeRequest,
   MindspaceCrossLayerLink,
   MindspaceCrossLayerLinkCreateRequest,
+  MindspaceDiagramNodeResponse,
   MindspaceEdge,
   MindspaceEdgeCreateRequest,
   MindspaceGhostPreview,
@@ -20,13 +23,23 @@ import type {
   MindspaceNode,
   MindspaceNodeCreateRequest,
   MindspaceNodeUpdateRequest,
+  MindspaceUpdateDiagramNodeRequest,
   MindspaceVaultNoteCreateRequest,
   ObjectDisplayMode,
   VectorPointObj,
   VectorStroke,
   VectorStrokeCreateRequest,
 } from '@adstratica/shared';
-import type { VaultService } from '../../vault/syncService.js';
+import {
+  createEmptyDiagramDoc,
+  parseDiagramJson,
+  validateAndNormalizeDiagramDoc,
+} from '@adstratica/shared';
+import { VaultPathError, VaultValidationError, type VaultService } from '../../vault/syncService.js';
+import {
+  hydrateMindspaceNodesWithCalendar,
+  listMindspaceCalendarLinks,
+} from './calendarBridge.js';
 
 export class MindspaceError extends Error {
   readonly statusCode: number;
@@ -191,6 +204,9 @@ const KNOWN_NODE_PAYLOAD_KEYS = new Set([
   'ghostPreview',
   'canvasPath',
   'extra',
+  'diagramDoc',
+  'calendarEvent',
+  'linkedCalendarEvents',
   'createdAtMs',
   'updatedAtMs',
 ]);
@@ -508,6 +524,7 @@ export class MindspaceService {
     const ghostPreviews = this.computeGhostPreviews(id, nodes, links);
     const drawings = this.listDrawings(id);
     const notes = this.listZNotes(id);
+    const calendarLinks = listMindspaceCalendarLinks(this.db, { layerId: id });
     return {
       layer,
       breadcrumbs,
@@ -517,6 +534,7 @@ export class MindspaceService {
       ghostPreviews,
       drawings,
       notes,
+      calendarLinks,
     };
   }
 
@@ -535,14 +553,68 @@ export class MindspaceService {
              ORDER BY z_index ASC, created_at_ms ASC`,
           )
           .all() as unknown as NodeRow[]);
-    return rows.map(mapNodeRow);
+    const calendarHydrated = hydrateMindspaceNodesWithCalendar(
+      this.db,
+      rows.map(mapNodeRow),
+      layerId,
+    );
+    return calendarHydrated.map((node) => this.hydrateNodeDiagram(node));
   }
 
   getNode(id: string): MindspaceNode | null {
     const row = this.db
       .prepare(`SELECT * FROM mindspace_nodes WHERE id = ?`)
       .get(id) as NodeRow | undefined;
-    return row ? mapNodeRow(row) : null;
+    if (!row) return null;
+    const [hydrated] = hydrateMindspaceNodesWithCalendar(this.db, [mapNodeRow(row)], row.layer_id);
+    return hydrated ? this.hydrateNodeDiagram(hydrated) : null;
+  }
+
+  resolveNodeDiagramDoc(node: MindspaceNode): AdstraticaDiagramDoc | null {
+    if (node.diagramDoc) return node.diagramDoc;
+    const isDiagramNode =
+      node.extra?.adstraticaKind === 'diagram' ||
+      Boolean(node.file && node.file.toLowerCase().endsWith('.diagram.json'));
+    if (!isDiagramNode) return null;
+
+    const relPath =
+      (typeof node.extra?.diagramPath === 'string' && node.extra.diagramPath.trim()
+        ? node.extra.diagramPath.trim()
+        : null) ??
+      (node.file && node.file.toLowerCase().endsWith('.diagram.json') ? node.file : null);
+
+    if (relPath) {
+      try {
+        const dto = this.vaultService.getDiagram(relPath);
+        if (dto?.doc) return dto.doc;
+      } catch {
+        // fall through to inline fallback
+      }
+    }
+
+    if (node.extra?.diagramDoc && typeof node.extra.diagramDoc === 'object') {
+      const parsed = validateAndNormalizeDiagramDoc(node.extra.diagramDoc);
+      if (parsed.ok) return parsed.doc;
+    }
+
+    if (node.text.trim().startsWith('{')) {
+      const parsed = parseDiagramJson(node.text);
+      if (parsed.ok) return parsed.doc;
+    }
+
+    return createEmptyDiagramDoc({
+      title: node.label || relPath || 'Architecture Diagram',
+    });
+  }
+
+  private hydrateNodeDiagram(node: MindspaceNode): MindspaceNode {
+    const doc = this.resolveNodeDiagramDoc(node);
+    if (!doc) return node;
+    return {
+      ...node,
+      label: node.label || doc.title,
+      diagramDoc: doc,
+    };
   }
 
   async createNode(input: MindspaceNodeCreateRequest): Promise<MindspaceNode> {
@@ -571,19 +643,34 @@ export class MindspaceService {
     }
 
     let text = input.text ?? '';
-    if (!text && type === 'file' && fileRelPath) {
-      try {
-        const note = this.vaultService.getNote(fileRelPath);
-        if (note) {
-          text = note.rawMarkdown;
+      if (!text && type === 'file' && fileRelPath) {
+      if (fileRelPath.toLowerCase().endsWith('.diagram.json')) {
+        try {
+          const diag = this.vaultService.getDiagram(fileRelPath);
+          if (diag) {
+            text = `# ${diag.title}\n\nIT Diagram (${diag.doc.nodes.length} shapes, ${diag.doc.connectors.length} connectors)`;
+          }
+        } catch {
+          // ignore invalid vault path during hydration
         }
-      } catch {
-        // ignore invalid vault path during hydration
+      } else {
+        try {
+          const note = this.vaultService.getNote(fileRelPath);
+          if (note) {
+            text = note.rawMarkdown;
+          }
+        } catch {
+          // ignore invalid vault path during hydration
+        }
       }
     }
 
     const extra: Record<string, unknown> =
       input.extra && typeof input.extra === 'object' ? { ...input.extra } : {};
+    if (fileRelPath && fileRelPath.toLowerCase().endsWith('.diagram.json') && !extra.adstraticaKind) {
+      extra.adstraticaKind = 'diagram';
+      extra.diagramPath = fileRelPath;
+    }
     for (const [k, v] of Object.entries(input)) {
       if (!KNOWN_NODE_PAYLOAD_KEYS.has(k) && v !== undefined) {
         extra[k] = v;
@@ -845,6 +932,7 @@ export class MindspaceService {
       this.db
         .prepare(`UPDATE mindspace_nodes SET linked_note_id = NULL WHERE linked_note_id = ?`)
         .run(id);
+      this.db.prepare(`DELETE FROM mindspace_calendar_links WHERE node_id = ?`).run(id);
       this.db.prepare(`DELETE FROM mindspace_nodes WHERE id = ?`).run(id);
       this.db.exec('COMMIT');
     } catch (err) {
@@ -1100,25 +1188,31 @@ export class MindspaceService {
         if (outLink) {
           const targetNode = this.getNode(outLink.targetNodeId);
           const targetLayer = this.getLayer(outLink.targetLayerId);
+          const calSummary = targetNode?.calendarEvent
+            ? `${targetNode.calendarEvent.badgeLabel}: ${targetNode.calendarEvent.title} (${targetNode.calendarEvent.startDateIso})`
+            : null;
           previews.push({
             id: `ghost_${node.id}`,
             sourceNodeId: node.id,
             targetLayerId: outLink.targetLayerId,
             targetNodeId: outLink.targetNodeId,
             title: targetLayer?.name ?? outLink.label ?? 'Linked Object',
-            previewText: (targetNode?.text ?? outLink.targetNodeText ?? '').slice(0, 240),
+            previewText: (calSummary ?? targetNode?.text ?? outLink.targetNodeText ?? '').slice(0, 240),
             opacity: 0.38,
           });
         } else if (inLink) {
           const sourceNode = this.getNode(inLink.sourceNodeId);
           const sourceLayer = this.getLayer(inLink.sourceLayerId);
+          const calSummary = sourceNode?.calendarEvent
+            ? `${sourceNode.calendarEvent.badgeLabel}: ${sourceNode.calendarEvent.title} (${sourceNode.calendarEvent.startDateIso})`
+            : null;
           previews.push({
             id: `ghost_${node.id}`,
             sourceNodeId: node.id,
             targetLayerId: inLink.sourceLayerId,
             targetNodeId: inLink.sourceNodeId,
             title: sourceLayer?.name ?? inLink.label ?? 'Linked Object',
-            previewText: (sourceNode?.text ?? inLink.sourceNodeText ?? '').slice(0, 240),
+            previewText: (calSummary ?? sourceNode?.text ?? inLink.sourceNodeText ?? '').slice(0, 240),
             opacity: 0.38,
           });
         } else if (node.linkedNoteId) {
@@ -1440,6 +1534,149 @@ export class MindspaceService {
       noteId: node.id,
       vaultNote,
       node,
+    };
+  }
+
+  async createDiagramNode(
+    layerIdInput: string,
+    input: MindspaceCreateDiagramNodeRequest,
+  ): Promise<MindspaceDiagramNodeResponse> {
+    const layer = this.getLayer(layerIdInput);
+    if (!layer) {
+      throw new MindspaceError(404, `Layer not found: ${layerIdInput}`, 'LAYER_NOT_FOUND');
+    }
+
+    let doc: AdstraticaDiagramDoc;
+    if (input.doc !== undefined) {
+      const validated = validateAndNormalizeDiagramDoc(input.doc);
+      if (!validated.ok) {
+        throw new MindspaceError(400, validated.error, 'VALIDATION_ERROR');
+      }
+      doc = input.title?.trim()
+        ? { ...validated.doc, title: input.title.trim() }
+        : validated.doc;
+    } else {
+      doc = createEmptyDiagramDoc({
+        title: input.title?.trim() || 'Architecture Diagram',
+      });
+    }
+
+    const slug = sanitizeSegment(doc.title, 'diagram');
+    const shortUid = crypto.randomUUID().slice(0, 8);
+    const relPathCandidate =
+      input.path?.trim() ||
+      `${sanitizeFolderPrefix(layer.folderPath)}/diagrams/${slug}-${shortUid}.diagram.json`;
+
+    let vaultDiagram;
+    try {
+      vaultDiagram = await this.vaultService.upsertDiagram(relPathCandidate, doc);
+    } catch (err) {
+      if (err instanceof VaultPathError) {
+        throw new MindspaceError(400, err.message, 'INVALID_PATH');
+      }
+      if (err instanceof VaultValidationError) {
+        throw new MindspaceError(400, err.message, 'VALIDATION_ERROR');
+      }
+      throw err;
+    }
+
+    const countRow = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM mindspace_nodes WHERE layer_id = ?`)
+      .get(layer.id) as { cnt: number };
+    const offset = Number(countRow.cnt);
+
+    const summaryText = `# ${vaultDiagram.doc.title}\n\nIT Diagram (${vaultDiagram.doc.nodes.length} shapes · ${vaultDiagram.doc.connectors.length} connectors)`;
+    const node = await this.createNode({
+      layerId: layer.id,
+      type: 'file',
+      file: vaultDiagram.relPath,
+      label: vaultDiagram.doc.title,
+      text: summaryText,
+      color: input.color ?? null,
+      displayMode: input.displayMode ?? 'inline',
+      x: input.x ?? 120 + (offset % 3) * 360,
+      y: input.y ?? 120 + Math.floor(offset / 3) * 260,
+      width: input.width ?? 440,
+      height: input.height ?? 300,
+      extra: {
+        adstraticaKind: 'diagram',
+        diagramPath: vaultDiagram.relPath,
+      },
+    });
+
+    return {
+      id: node.id,
+      node,
+      diagram: vaultDiagram.doc,
+      relPath: vaultDiagram.relPath,
+    };
+  }
+
+  async updateDiagramNode(
+    nodeId: string,
+    input: MindspaceUpdateDiagramNodeRequest,
+  ): Promise<MindspaceDiagramNodeResponse> {
+    const existing = this.getNode(nodeId);
+    if (!existing) {
+      throw new MindspaceError(404, `Node not found: ${nodeId}`, 'NOT_FOUND');
+    }
+
+    const validated = validateAndNormalizeDiagramDoc(input.doc);
+    if (!validated.ok) {
+      throw new MindspaceError(400, validated.error, 'VALIDATION_ERROR');
+    }
+
+    const nextDoc: AdstraticaDiagramDoc = {
+      ...validated.doc,
+      title: input.title?.trim() || validated.doc.title,
+      updatedAtMs: Date.now(),
+    };
+
+    const layer = this.getLayer(existing.layerId);
+    const existingPath =
+      (typeof existing.extra?.diagramPath === 'string' && existing.extra.diagramPath.trim()
+        ? existing.extra.diagramPath.trim()
+        : null) ??
+      (existing.file && existing.file.toLowerCase().endsWith('.diagram.json')
+        ? existing.file
+        : null);
+
+    const relPathCandidate =
+      existingPath ??
+      `${sanitizeFolderPrefix(layer?.folderPath ?? '')}/diagrams/${sanitizeSegment(nextDoc.title, 'diagram')}-${existing.id.slice(-8)}.diagram.json`;
+
+    let vaultDiagram;
+    try {
+      vaultDiagram = await this.vaultService.upsertDiagram(relPathCandidate, nextDoc);
+    } catch (err) {
+      if (err instanceof VaultPathError) {
+        throw new MindspaceError(400, err.message, 'INVALID_PATH');
+      }
+      if (err instanceof VaultValidationError) {
+        throw new MindspaceError(400, err.message, 'VALIDATION_ERROR');
+      }
+      throw err;
+    }
+
+    const summaryText = `# ${vaultDiagram.doc.title}\n\nIT Diagram (${vaultDiagram.doc.nodes.length} shapes · ${vaultDiagram.doc.connectors.length} connectors)`;
+    const updatedNode = await this.updateNode(existing.id, {
+      type: 'file',
+      file: vaultDiagram.relPath,
+      label: vaultDiagram.doc.title,
+      text: summaryText,
+      ...(input.displayMode ? { displayMode: input.displayMode } : {}),
+      extra: {
+        ...(existing.extra ?? {}),
+        adstraticaKind: 'diagram',
+        diagramPath: vaultDiagram.relPath,
+      },
+    });
+
+    return {
+      id: updatedNode.id,
+      node: updatedNode,
+      diagram: vaultDiagram.doc,
+      relPath: vaultDiagram.relPath,
     };
   }
 

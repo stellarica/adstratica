@@ -507,4 +507,159 @@ describe('Adstratica Copilot Module (M6)', () => {
     fireEvent.click(copilotTab);
     await screen.findByText('Copilot Use-Case Profiles');
   });
+
+  it('Upload Audio panel supports drag-and-drop, format accept list, context folder picker, live SSE progress & Cancel', async () => {
+    const encoder = new TextEncoder();
+    const sseHolder: { ctrl: ReadableStreamDefaultController<Uint8Array> | null } = { ctrl: null };
+    let cancelCalled = false;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/copilot/profiles')) {
+        return jsonResponse({ profiles: BUILTINS });
+      }
+      if (url.endsWith('/api/v1/copilot/sessions')) {
+        return jsonResponse({ sessions: [] });
+      }
+      if (url.endsWith('/api/v1/vault/notes')) {
+        return jsonResponse({
+          notes: [
+            { id: 1, relPath: 'lectures/physics/quantum.md', title: 'Quantum', updatedAtMs: 1 },
+            { id: 2, relPath: 'sessions/target.md', title: 'Target', updatedAtMs: 2 },
+          ],
+        });
+      }
+      if (url.startsWith('/api/v1/mindspace/layers')) {
+        return jsonResponse({
+          layers: [
+            {
+              id: 'layer_phys',
+              name: 'Physics Layer',
+              parentLayerId: null,
+              sortOrder: 0,
+              viewportX: 0,
+              viewportY: 0,
+              viewportZoom: 1,
+              isArchived: false,
+              createdAtMs: 1,
+              updatedAtMs: 1,
+            },
+          ],
+        });
+      }
+      if (url.endsWith('/api/v1/copilot/analyze-audio') && init?.method === 'POST') {
+        const form = init.body as FormData;
+        expect(form.get('profileId')).toBe('school-lecture');
+        expect(form.get('language')).toBe('en');
+        expect(form.get('contextFolder')).toBe('lectures/physics');
+        expect(form.get('targetNotePath')).toBe('sessions/target.md');
+        expect(form.get('layerId')).toBe('layer_phys');
+        return jsonResponse(
+          {
+            jobId: 'job_ui_1',
+            sessionId: 'sess_upload_1',
+            status: 'running',
+            filename: 'lecture.mp3',
+            durationSec: 125.4,
+            codecName: 'mp3',
+            formatName: 'mp3',
+          },
+          202,
+        );
+      }
+      if (url.endsWith('/api/v1/copilot/sessions/sess_upload_1/events')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            sseHolder.ctrl = controller;
+            controller.enqueue(
+              encoder.encode(
+                'event: progress\ndata: {"jobId":"job_ui_1","sessionId":"sess_upload_1","stage":"transcribing","status":"running","percent":42,"chunkIndex":1,"totalChunks":2}\n\n',
+              ),
+            );
+            controller.enqueue(
+              encoder.encode(
+                'event: transcript\ndata: {"text":"[00:00:00] Schrödinger equation governs wavefunctions."}\n\n',
+              ),
+            );
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      if (
+        url.endsWith('/api/v1/copilot/sessions/sess_upload_1/jobs/job_ui_1/cancel') &&
+        init?.method === 'POST'
+      ) {
+        cancelCalled = true;
+        return jsonResponse({
+          jobId: 'job_ui_1',
+          sessionId: 'sess_upload_1',
+          status: 'cancelled',
+          cancelled: true,
+        });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<CopilotWorkspace />);
+
+    const uploadPanel = await screen.findByTestId('copilot-upload-panel');
+    expect(uploadPanel).toBeInTheDocument();
+
+    const fileInput = screen.getByTestId('copilot-upload-file-input') as HTMLInputElement;
+    expect(fileInput.accept).toBe('.mp3,.wav,.m4a,.ogg,.opus,.flac,.webm');
+
+    // Wait for folders & layers to populate
+    await screen.findByRole('option', { name: 'lectures/physics/' });
+
+    // Select profile, language, context folder, target note, target layer
+    fireEvent.change(screen.getByTestId('copilot-upload-profile-select'), {
+      target: { value: 'school-lecture' },
+    });
+    fireEvent.change(screen.getByTestId('copilot-upload-language-select'), {
+      target: { value: 'en' },
+    });
+    fireEvent.change(screen.getByTestId('copilot-upload-context-folder'), {
+      target: { value: 'lectures/physics' },
+    });
+    fireEvent.change(screen.getByTestId('copilot-upload-target-note'), {
+      target: { value: 'sessions/target.md' },
+    });
+    fireEvent.change(screen.getByTestId('copilot-upload-layer-select'), {
+      target: { value: 'layer_phys' },
+    });
+
+    // Drag-and-drop an MP3 file onto the dropzone
+    const dropzone = screen.getByTestId('copilot-upload-dropzone');
+    const mp3File = new File([new Uint8Array([1, 2, 3, 4])], 'lecture.mp3', {
+      type: 'audio/mpeg',
+    });
+    fireEvent.drop(dropzone, {
+      dataTransfer: { files: [mp3File] },
+    });
+
+    expect(await screen.findByTestId('copilot-upload-selected-name')).toHaveTextContent(
+      'lecture.mp3',
+    );
+
+    // Start upload & verify live SSE progress bar + transcript + Cancel button
+    fireEvent.click(screen.getByTestId('copilot-upload-submit-btn'));
+
+    await screen.findByText(/Transcribing chunk 1 \/ 2/i);
+    await screen.findByText(/Schrödinger equation governs wavefunctions/);
+    const progressBar = screen.getByRole('progressbar', { name: 'Audio Analysis Progress' });
+    expect(progressBar.getAttribute('aria-valuenow')).toBe('42');
+
+    // Click Cancel button while job is running
+    const cancelBtn = screen.getByTestId('copilot-upload-cancel-btn');
+    fireEvent.click(cancelBtn);
+    await waitFor(() => {
+      expect(cancelCalled).toBe(true);
+    });
+    await screen.findByText('Cancelled');
+    sseHolder.ctrl?.close();
+  });
 });

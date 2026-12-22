@@ -18,6 +18,10 @@ import type { ServerConfig } from '../../config.js';
 import type { VaultService } from '../../vault/syncService.js';
 import { MihogarClientError } from './client.js';
 import {
+  getLinkedMindspaceRefsIndex,
+  listUnifiedCalendarEvents,
+} from '../mindspace/calendarBridge.js';
+import {
   appendChoreCompletionHistory,
   computeNextChoreDueDate,
   isValidIsoDate,
@@ -1129,6 +1133,7 @@ export async function calendarRoutes(
         account_id: string;
       }>;
 
+      const refsIdx = getLinkedMindspaceRefsIndex(db);
       financeDeadlines = rows.map((r) => ({
         id: r.id,
         title: r.title,
@@ -1137,6 +1142,7 @@ export async function calendarRoutes(
         dueDateIso: r.due_date_iso,
         isPaid: Boolean(r.is_paid),
         accountId: r.account_id,
+        linkedMindspaceRefs: refsIdx.getRefs('finance_deadline', r.id, null),
       }));
     }
 
@@ -1231,19 +1237,54 @@ export async function calendarRoutes(
     },
   );
 
+  // --- Unified Events (with linkedMindspaceRefs) ---
+  fastify.get<{ Querystring: { homeId?: string; q?: string } }>(
+    '/events',
+    async (request, reply) => {
+      const events = listUnifiedCalendarEvents(db, {
+        homeId: request.query.homeId,
+        q: request.query.q,
+      });
+      return reply.send({ events });
+    },
+  );
+
   // --- Activities ---
   fastify.get<{ Querystring: { homeId?: string } }>('/activities', async (request, reply) => {
     const homeId = resolveActiveHomeId(db, request.query.homeId);
     const conn = getConnection(db);
     const viewerUserId = conn?.userId ?? null;
+    const refsIdx = getLinkedMindspaceRefsIndex(db);
     const rows = db
       .prepare(`SELECT * FROM mihogar_calendar_activities WHERE home_id = ? AND is_deleted = 0 ORDER BY activity_id ASC`)
       .all(homeId) as Array<Record<string, unknown>>;
     const activities = rows
       .map(rowToCalendarActivity)
-      .filter((a) => !viewerUserId || a.visibilityScope !== 'SELF' || a.ownerUserId === viewerUserId);
+      .filter((a) => !viewerUserId || a.visibilityScope !== 'SELF' || a.ownerUserId === viewerUserId)
+      .map((a) => ({
+        ...a,
+        linkedMindspaceRefs: refsIdx.getRefs('mihogar_activity', a.activityId, a.homeId),
+      }));
     return reply.send({ activities });
   });
+
+  fastify.get<{ Params: { id: string }; Querystring: { homeId?: string } }>(
+    '/activities/:id',
+    async (request, reply) => {
+      const id = parseNumericId(request.params.id);
+      if (!id) return sendValidationError(reply, 'Invalid activity id');
+      const row = findRowById(db, 'mihogar_calendar_activities', 'activity_id', id, request.query.homeId);
+      if (!row || Number(row.is_deleted ?? 0) !== 0) {
+        return reply.code(404).send({ error: 'Activity not found', code: 'NOT_FOUND' });
+      }
+      const dto = rowToCalendarActivity(row);
+      const refsIdx = getLinkedMindspaceRefsIndex(db);
+      return reply.send({
+        ...dto,
+        linkedMindspaceRefs: refsIdx.getRefs('mihogar_activity', dto.activityId, dto.homeId),
+      });
+    },
+  );
 
   fastify.post('/activities', async (request, reply) => {
     const parsed = activityCreateSchema.safeParse(request.body ?? {});
@@ -1433,14 +1474,37 @@ export async function calendarRoutes(
     const homeId = resolveActiveHomeId(db, request.query.homeId);
     const conn = getConnection(db);
     const viewerUserId = conn?.userId ?? null;
+    const refsIdx = getLinkedMindspaceRefsIndex(db);
     const rows = db
       .prepare(`SELECT * FROM mihogar_calendar_days_off WHERE home_id = ? AND is_deleted = 0 ORDER BY day_off_id ASC`)
       .all(homeId) as Array<Record<string, unknown>>;
     const daysOff = rows
       .map(rowToCalendarDayOff)
-      .filter((d) => !viewerUserId || d.visibilityScope !== 'SELF' || d.ownerUserId === viewerUserId);
+      .filter((d) => !viewerUserId || d.visibilityScope !== 'SELF' || d.ownerUserId === viewerUserId)
+      .map((d) => ({
+        ...d,
+        linkedMindspaceRefs: refsIdx.getRefs('mihogar_day_off', d.dayOffId, d.homeId),
+      }));
     return reply.send({ daysOff });
   });
+
+  fastify.get<{ Params: { id: string }; Querystring: { homeId?: string } }>(
+    '/days-off/:id',
+    async (request, reply) => {
+      const id = parseNumericId(request.params.id);
+      if (!id) return sendValidationError(reply, 'Invalid day-off id');
+      const row = findRowById(db, 'mihogar_calendar_days_off', 'day_off_id', id, request.query.homeId);
+      if (!row || Number(row.is_deleted ?? 0) !== 0) {
+        return reply.code(404).send({ error: 'Day off not found', code: 'NOT_FOUND' });
+      }
+      const dto = rowToCalendarDayOff(row);
+      const refsIdx = getLinkedMindspaceRefsIndex(db);
+      return reply.send({
+        ...dto,
+        linkedMindspaceRefs: refsIdx.getRefs('mihogar_day_off', dto.dayOffId, dto.homeId),
+      });
+    },
+  );
 
   fastify.post('/days-off', async (request, reply) => {
     const parsed = dayOffCreateSchema.safeParse(request.body ?? {});
@@ -1589,14 +1653,37 @@ export async function calendarRoutes(
     const homeId = resolveActiveHomeId(db, request.query.homeId);
     const conn = getConnection(db);
     const viewerUserId = conn?.userId ?? null;
+    const refsIdx = getLinkedMindspaceRefsIndex(db);
     const rows = db
       .prepare(`SELECT * FROM mihogar_calendar_tasks WHERE home_id = ? AND is_deleted = 0 ORDER BY due_date_iso ASC, task_id ASC`)
       .all(homeId) as Array<Record<string, unknown>>;
     const tasks = rows
       .map(rowToCalendarTask)
-      .filter((t) => !viewerUserId || t.visibilityScope !== 'SELF' || t.ownerUserId === viewerUserId);
+      .filter((t) => !viewerUserId || t.visibilityScope !== 'SELF' || t.ownerUserId === viewerUserId)
+      .map((t) => ({
+        ...t,
+        linkedMindspaceRefs: refsIdx.getRefs('mihogar_task', t.taskId, t.homeId),
+      }));
     return reply.send({ tasks });
   });
+
+  fastify.get<{ Params: { id: string }; Querystring: { homeId?: string } }>(
+    '/tasks/:id',
+    async (request, reply) => {
+      const id = parseNumericId(request.params.id);
+      if (!id) return sendValidationError(reply, 'Invalid task id');
+      const row = findRowById(db, 'mihogar_calendar_tasks', 'task_id', id, request.query.homeId);
+      if (!row || Number(row.is_deleted ?? 0) !== 0) {
+        return reply.code(404).send({ error: 'Task not found', code: 'NOT_FOUND' });
+      }
+      const dto = rowToCalendarTask(row);
+      const refsIdx = getLinkedMindspaceRefsIndex(db);
+      return reply.send({
+        ...dto,
+        linkedMindspaceRefs: refsIdx.getRefs('mihogar_task', dto.taskId, dto.homeId),
+      });
+    },
+  );
 
   fastify.post('/tasks', async (request, reply) => {
     const parsed = taskCreateSchema.safeParse(request.body ?? {});
@@ -1761,6 +1848,7 @@ export async function calendarRoutes(
     const homeId = resolveActiveHomeId(db, request.query.homeId);
     const conn = getConnection(db);
     const viewerUserId = conn?.userId ?? null;
+    const refsIdx = getLinkedMindspaceRefsIndex(db);
     const rows = db
       .prepare(`SELECT * FROM mihogar_household_chores WHERE home_id = ? AND is_deleted = 0 ORDER BY next_due_date_iso ASC, chore_id ASC`)
       .all(homeId) as Array<Record<string, unknown>>;
@@ -1772,9 +1860,31 @@ export async function calendarRoutes(
           c.visibilityScope !== 'SELF' ||
           c.createdByUserId === viewerUserId ||
           c.assignedUserId === viewerUserId,
-      );
+      )
+      .map((c) => ({
+        ...c,
+        linkedMindspaceRefs: refsIdx.getRefs('mihogar_chore', c.choreId, c.homeId),
+      }));
     return reply.send({ chores });
   });
+
+  fastify.get<{ Params: { id: string }; Querystring: { homeId?: string } }>(
+    '/chores/:id',
+    async (request, reply) => {
+      const id = parseNumericId(request.params.id);
+      if (!id) return sendValidationError(reply, 'Invalid chore id');
+      const row = findRowById(db, 'mihogar_household_chores', 'chore_id', id, request.query.homeId);
+      if (!row || Number(row.is_deleted ?? 0) !== 0) {
+        return reply.code(404).send({ error: 'Chore not found', code: 'NOT_FOUND' });
+      }
+      const dto = rowToHouseholdChore(row);
+      const refsIdx = getLinkedMindspaceRefsIndex(db);
+      return reply.send({
+        ...dto,
+        linkedMindspaceRefs: refsIdx.getRefs('mihogar_chore', dto.choreId, dto.homeId),
+      });
+    },
+  );
 
   fastify.post('/chores', async (request, reply) => {
     const parsed = choreCreateSchema.safeParse(request.body ?? {});

@@ -1,15 +1,20 @@
 import { useEffect, useState } from 'react';
-import { BookOpen, Edit3, Eye, Play, Plus, X } from 'lucide-react';
-import type {
-  CodeExecResult,
-  FloatingZNote,
-  LatexCompileResponse,
-  MindspaceCrossLayerLink,
-  MindspaceNode,
+import { BookOpen, Edit3, Eye, Film, Network, Play, Plus, X } from 'lucide-react';
+import {
+  createEmptyDiagramDoc,
+  type CodeExecResult,
+  type FloatingZNote,
+  type LatexCompileResponse,
+  type ManimOutputFormat,
+  type ManimQuality,
+  type MindspaceCrossLayerLink,
+  type MindspaceNode,
 } from '@adstratica/shared';
 import { vaultApi } from '../../../api/client';
+import { DiagramRenderer } from '../../diagrams/DiagramRenderer';
 import { mindspaceApi } from '../api';
 import { FloatingZNoteCard } from './FloatingZNoteCard';
+import { ManimBlockPlayer } from './ManimBlockPlayer';
 import { MarkdownLatexRenderer } from './MarkdownLatexRenderer';
 
 export interface FullFilePaneProps {
@@ -34,6 +39,9 @@ export interface FullFilePaneProps {
   onNavigateLayer: (layerId: string) => void;
   onRequestRunCode: (blockId: string, language: string, code: string) => void;
   onOpenWikilink: (target: string) => void;
+  onSaveVaultNote?: (relPath: string, content: string) => Promise<void> | void;
+  onOpenDiagramEditor?: (node: MindspaceNode) => void;
+  onUpdateNodeExtra?: (nodeId: string, extraPatch: Record<string, unknown>) => Promise<void> | void;
 }
 
 export function FullFilePane({
@@ -58,7 +66,20 @@ export function FullFilePane({
   onNavigateLayer,
   onRequestRunCode,
   onOpenWikilink,
+  onSaveVaultNote,
+  onOpenDiagramEditor,
+  onUpdateNodeExtra,
 }: FullFilePaneProps) {
+  const isDiagramNode = Boolean(
+    !wikilinkNote &&
+      node &&
+      (node.extra?.adstraticaKind === 'diagram' ||
+        Boolean(node.diagramDoc) ||
+        Boolean(node.file && node.file.toLowerCase().endsWith('.diagram.json'))),
+  );
+  const isManimNode = Boolean(
+    !wikilinkNote && !isDiagramNode && node && node.extra?.adstraticaKind === 'manim',
+  );
   const [content, setContent] = useState<string>(wikilinkNote?.content ?? node?.text ?? '');
   const [editing, setEditing] = useState(false);
   const [showTexTool, setShowTexTool] = useState(false);
@@ -80,7 +101,7 @@ export function FullFilePane({
     if (!node) return;
     setContent(node.text || '');
     setEditing(false);
-    if (node.file) {
+    if (node.file && !node.file.toLowerCase().endsWith('.diagram.json')) {
       let active = true;
       void vaultApi
         .getNote(node.file)
@@ -100,9 +121,20 @@ export function FullFilePane({
 
   if (!node && !wikilinkNote) return null;
 
+  const effectiveDiagramDoc =
+    isDiagramNode && node
+      ? (node.diagramDoc ??
+        createEmptyDiagramDoc({ title: node.label || node.file || 'Architecture Diagram' }))
+      : null;
+
   const title = wikilinkNote
     ? wikilinkNote.title
-    : node?.label || node?.file || node?.text.split('\n')[0]?.replace(/^#+\s*/, '') || node?.id || '';
+    : effectiveDiagramDoc?.title ||
+      node?.label ||
+      node?.file ||
+      node?.text.split('\n')[0]?.replace(/^#+\s*/, '') ||
+      node?.id ||
+      '';
 
   const directFullFileZNotes = node
     ? zNotes.filter(
@@ -170,7 +202,13 @@ export function FullFilePane({
         style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
       >
         <div className="flex min-w-0 items-center gap-2">
-          <BookOpen className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
+          {isDiagramNode ? (
+            <Network className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
+          ) : isManimNode ? (
+            <Film className="h-4 w-4 shrink-0 text-violet-400" />
+          ) : (
+            <BookOpen className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
+          )}
           <div className="min-w-0">
             <h3 className="truncate text-sm font-semibold">{title}</h3>
             {(wikilinkNote?.relPath || node?.file) && (
@@ -182,7 +220,31 @@ export function FullFilePane({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {node && (
+          {isDiagramNode && node ? (
+            <>
+              {onOpenDiagramEditor && (
+                <button
+                  type="button"
+                  data-testid="fullfile-edit-diagram-btn"
+                  onClick={() => onOpenDiagramEditor(node)}
+                  className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-white"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                  Edit Diagram
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onAddFullFileZNote(node.id)}
+                className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Z-Note
+              </button>
+            </>
+          ) : node ? (
             <>
               <button
                 type="button"
@@ -211,7 +273,17 @@ export function FullFilePane({
                 TeX Live
               </button>
             </>
-          )}
+          ) : wikilinkNote && onSaveVaultNote ? (
+            <button
+              type="button"
+              onClick={() => setEditing((v) => !v)}
+              className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              {editing ? <Eye className="h-3.5 w-3.5" /> : <Edit3 className="h-3.5 w-3.5" />}
+              {editing ? 'Preview' : 'Edit'}
+            </button>
+          ) : null}
           <button
             type="button"
             aria-label="Close full file pane"
@@ -287,7 +359,54 @@ export function FullFilePane({
       )}
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {editing && node ? (
+        {isDiagramNode && effectiveDiagramDoc && node ? (
+          <DiagramRenderer
+            doc={effectiveDiagramDoc}
+            zoomable
+            showHeader
+            maxHeight={520}
+            minHeight={260}
+            testId={`fullfile-diagram-${node.id}`}
+            onEdit={onOpenDiagramEditor ? () => onOpenDiagramEditor(node) : undefined}
+            onDoubleClick={() => onOpenDiagramEditor?.(node)}
+          />
+        ) : isManimNode && node ? (
+          <ManimBlockPlayer
+            blockId={`fullfile_${node.id}`}
+            code={content}
+            defaultShowCode
+            initialQuality={
+              node.extra?.manimQuality === 'qm' || node.extra?.manimQuality === 'qh'
+                ? (node.extra.manimQuality as ManimQuality)
+                : 'ql'
+            }
+            initialFormat={
+              node.extra?.manimFormat === 'gif' ? ('gif' as ManimOutputFormat) : 'mp4'
+            }
+            initialSceneName={
+              typeof node.extra?.manimSceneName === 'string'
+                ? node.extra.manimSceneName
+                : undefined
+            }
+            initialCacheKey={
+              typeof node.extra?.manimCacheKey === 'string'
+                ? node.extra.manimCacheKey
+                : null
+            }
+            onSaveCode={(nextCode) => {
+              setContent(nextCode);
+              onSaveMarkdown(node.id, node.file ?? null, nextCode);
+            }}
+            onArtifactRendered={(art) =>
+              onUpdateNodeExtra?.(node.id, {
+                manimCacheKey: art.cacheKey,
+                manimQuality: art.quality,
+                manimFormat: art.format,
+                manimSceneName: art.sceneName,
+              })
+            }
+          />
+        ) : editing && (node || (wikilinkNote && onSaveVaultNote)) ? (
           <div className="space-y-2">
             <textarea
               rows={16}
@@ -312,7 +431,11 @@ export function FullFilePane({
               <button
                 type="button"
                 onClick={() => {
-                  onSaveMarkdown(node.id, node.file ?? null, content);
+                  if (node) {
+                    onSaveMarkdown(node.id, node.file ?? null, content);
+                  } else if (wikilinkNote && onSaveVaultNote) {
+                    void onSaveVaultNote(wikilinkNote.relPath, content);
+                  }
                   setEditing(false);
                 }}
                 className="rounded px-3 py-1.5 text-xs font-medium text-white"
@@ -331,6 +454,19 @@ export function FullFilePane({
             runningBlockId={runningBlockId}
             onRequestRunCode={onRequestRunCode}
             onOpenWikilink={onOpenWikilink}
+            onUpdateMarkdown={
+              node
+                ? (nextMd) => {
+                    setContent(nextMd);
+                    onSaveMarkdown(node.id, node.file ?? null, nextMd);
+                  }
+                : wikilinkNote && onSaveVaultNote
+                  ? async (nextMd) => {
+                      setContent(nextMd);
+                      await onSaveVaultNote(wikilinkNote.relPath, nextMd);
+                    }
+                  : undefined
+            }
           />
         )}
 

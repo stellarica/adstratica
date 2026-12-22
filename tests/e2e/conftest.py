@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
+import socket
+import subprocess
 import sys
+import time
 from typing import Iterator
 
 import httpx
@@ -100,6 +104,76 @@ def mock_copilot(
         whisper_url=mock_whisper.base_url,
     ) as daemon:
         yield daemon
+
+
+@pytest.fixture(scope="session")
+def live_whisper_url(e2e_config: E2EConfig) -> Iterator[str]:
+    """Yield a local whisper-server base URL (real whisper-server when ADSTRATICA_RUN_LIVE_LLM=1, else mock)."""
+    if not e2e_config.run_live_llm:
+        with MockWhisperServer() as srv:
+            yield srv.base_url
+        return
+
+    whisper_bin = shutil.which("whisper-server") or "/usr/bin/whisper-server"
+    model_path = Path.home() / ".local" / "share" / "ttrpg-copilot" / "models" / "ggml-large-v3-turbo-q5_0.bin"
+    assert Path(whisper_bin).exists(), f"whisper-server not found at {whisper_bin}"
+    assert model_path.exists(), f"Whisper model not found at {model_path}"
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = int(s.getsockname()[1])
+
+    proc = subprocess.Popen(
+        [
+            whisper_bin,
+            "-m",
+            str(model_path),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "-l",
+            "auto",
+            "-t",
+            "4",
+            "-sns",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        deadline = time.monotonic() + 45.0
+        ready = False
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                err = proc.stderr.read() if proc.stderr else ""
+                raise AssertionError(f"whisper-server exited prematurely ({proc.returncode}):\n{err}")
+            try:
+                r = httpx.get(f"{base_url}/", timeout=1.0)
+                if r.status_code < 500:
+                    ready = True
+                    break
+            except Exception:
+                pass
+            time.sleep(0.25)
+        if not ready:
+            raise AssertionError(f"Timed out waiting for whisper-server at {base_url}")
+        yield base_url
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+        if proc.stderr is not None:
+            try:
+                proc.stderr.close()
+            except Exception:
+                pass
 
 
 @pytest.fixture(scope="session")

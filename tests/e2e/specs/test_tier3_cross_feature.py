@@ -1,16 +1,21 @@
-"""Tier 3 pairwise cross-feature E2E integration tests (T3-01 .. T3-16)."""
+"""Tier 3 pairwise cross-feature E2E integration tests (T3-01 .. T3-20)."""
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import shutil
 import stat
+import subprocess
+import tempfile
 import time
 from typing import Any, Callable, Iterator
 from urllib.parse import quote, urlparse
+import uuid
 
 import httpx
 import pyotp
@@ -1713,3 +1718,435 @@ def test_t3_16_python_daemon_adstratica_proxy(
             if sid is not None and not stopped:
                 authed_client.post(f"/api/v1/copilot/sessions/{sid}/stop")
             authed_client.delete("/api/v1/copilot/profiles/daemon-proxy-t3-16")
+
+
+# =============================================================================
+# T3-17: F15 Publishing & Sharing <-> F16 Calendar + F17 Diagram + F18 Manim
+# =============================================================================
+@pytest.mark.tier3
+@pytest.mark.host_only
+@pytest.mark.feature("F15")
+@pytest.mark.feature("F16")
+@pytest.mark.feature("F17")
+@pytest.mark.feature("F18")
+def test_t3_17_publishing_calendar_diagram_manim_isolation(
+    authed_client: AdstraticaApiClient,
+    api_client: AdstraticaApiClient,
+    clean_page: Page,
+    e2e_config: E2EConfig,
+) -> None:
+    suffix = uuid.uuid4().hex[:6]
+    layer_id = _extract_id(
+        authed_client.post("/api/v1/mindspace/layers", json={"name": f"T3-17-Pub-{suffix}"}).json(),
+        "id",
+        "layerId",
+    )
+
+    # Calendar Event Card
+    assert authed_client.post(
+        f"/api/v1/mindspace/layers/{layer_id}/calendar-nodes",
+        json={
+            "createEvent": {
+                "sourceKind": "finance_deadline",
+                "title": f"PubBudget_{suffix}",
+                "amountClp": 777123,
+                "dueDateIso": "2026-12-28",
+            },
+            "x": 80,
+            "y": 80,
+        },
+    ).status_code in (200, 201)
+
+    # IT Diagram
+    diag_doc = {
+        "schemaVersion": 1,
+        "kind": "adstratica-diagram",
+        "id": f"diag_{suffix}",
+        "title": f"T3-17-Diag-{suffix}",
+        "gridSize": 20,
+        "snapToGrid": True,
+        "viewport": {"x": 0, "y": 0, "zoom": 1},
+        "nodes": [
+            {
+                "id": "n1",
+                "stencil": "api-gateway",
+                "category": "network",
+                "x": 40,
+                "y": 40,
+                "width": 160,
+                "height": 80,
+                "label": f"Gateway_{suffix}",
+            }
+        ],
+        "connectors": [],
+    }
+    assert authed_client.post(
+        f"/api/v1/mindspace/layers/{layer_id}/diagrams",
+        json={"title": f"T3-17-Diag-{suffix}", "doc": diag_doc, "x": 380, "y": 80},
+    ).status_code in (200, 201)
+
+    # Approved Manim render -> poster snapshot
+    manim_code = (
+        "from manim import *\n\n"
+        f"class T3Pub{suffix}(Scene):\n"
+        "    def construct(self):\n"
+        "        self.play(Create(Circle(color=BLUE)))\n"
+    )
+    manim_hash = hashlib.sha256(manim_code.encode("utf-8")).hexdigest()
+    m_res = authed_client.post(
+        "/api/v1/mindspace/manim/render",
+        json={"code": manim_code, "quality": "ql", "format": "mp4", "approved": True, "codeHash": manim_hash},
+    )
+    assert m_res.status_code in (200, 202), m_res.text
+    if m_res.status_code == 200:
+        cache_key = m_res.json()["artifact"]["cacheKey"]
+    else:
+        jid = m_res.json()["jobId"]
+        job = _poll_until(
+            lambda: (
+                lambda r: r if r["status"] in ("completed", "failed", "cancelled") else None
+            )(authed_client.get(f"/api/v1/mindspace/manim/jobs/{jid}").json()["job"]),
+            timeout_s=90.0,
+            desc="T3-17 Manim render",
+        )
+        assert job["status"] == "completed", job
+        cache_key = job["artifact"]["cacheKey"]
+
+    m_node = authed_client.post(
+        "/api/v1/mindspace/nodes",
+        json={
+            "layerId": layer_id,
+            "type": "text",
+            "label": f"ManimPub_{suffix}",
+            "text": manim_code,
+            "x": 80,
+            "y": 340,
+            "extra": {"adstraticaKind": "manim", "manimCacheKey": cache_key, "manimSceneName": f"T3Pub{suffix}"},
+        },
+    ).json()
+    m_node_id = _extract_id(m_node, "id")
+
+    # Hidden Z-note must NEVER leak in public share
+    assert authed_client.post(
+        "/api/v1/mindspace/znotes",
+        json={"layerId": layer_id, "targetId": m_node_id, "text": f"HIDDEN_T3_17_{suffix}", "visible": False},
+    ).status_code in (200, 201)
+
+    share_res = authed_client.post("/api/v1/publishing/shares", json={"layerId": layer_id, "allowFloatingNotes": True})
+    assert share_res.status_code in (200, 201), share_res.text
+    share = share_res.json().get("share", share_res.json())
+    slug = str(share["slug"])
+
+    try:
+        pub = api_client.get(f"/api/v1/public/shares/{slug}", include_auth=False)
+        assert pub.status_code == 200, pub.text
+        assert f"PubBudget_{suffix}" in pub.text
+        assert f"Gateway_{suffix}" in pub.text
+        assert "data:image/png;base64," in pub.text
+        assert f"HIDDEN_T3_17_{suffix}" not in pub.text
+        assert "777123" not in pub.text
+
+        clean_page.goto(f"{e2e_config.base_url}/#/share/{slug}", wait_until="domcontentloaded")
+        clean_page.get_by_test_id("public-share-view").wait_for(state="visible", timeout=e2e_config.timeout_ms)
+        clean_page.get_by_text(f"PubBudget_{suffix}", exact=False).first.wait_for(
+            state="visible", timeout=e2e_config.timeout_ms
+        )
+    finally:
+        authed_client.delete(f"/api/v1/publishing/shares/{share['id']}")
+
+
+# =============================================================================
+# T3-18: F19 Discord person_profile_editing (targetMemberId) <-> F20 Relationships
+# =============================================================================
+@pytest.mark.tier3
+@pytest.mark.feature("F19")
+@pytest.mark.feature("F20")
+def test_t3_18_discord_target_member_id_relationships_sync(
+    authed_client: AdstraticaApiClient,
+    tmp_path: Path,
+) -> None:
+    suffix = uuid.uuid4().hex[:6]
+    sys_ent = authed_client.post(
+        "/api/v1/relationships/entities",
+        json={"kind": "system", "name": f"StarCluster-{suffix}", "affinityLevel": 1},
+    ).json()
+    mem = authed_client.post(
+        "/api/v1/relationships/members",
+        json={"systemEntityId": sys_ent["id"], "name": "Sol", "metadata": {"discordUserId": "555000111222"}},
+    ).json()
+    authed_client.post("/api/v1/relationships/entities", json={"kind": "person", "name": "Kael"})
+
+    mock_agy = tmp_path / "mock-agy-t3-18.mjs"
+    mock_agy.write_text(
+        f"""#!/usr/bin/env node
+console.log(JSON.stringify({{
+  structured_output: {{
+    summary: 'Updated Sol profile.',
+    proposals: [{{
+      targetEntityId: null,
+      targetEntityName: 'Sol',
+      targetMemberId: {json.dumps(mem["id"])},
+      discordUserId: '555000111222',
+      discordUsername: 'sol_star',
+      confidence: 0.95,
+      rationale: 'Updated pronouns and facts.',
+      sourceMessageIds: ['m_t3_18'],
+      diff: {{
+        pronouns: 'they/he',
+        description: 'Co-host of StarCluster',
+        notesAppend: 'T3_18_MEMBER_DIFF_APPLIED',
+        facts: ['Plays synth'],
+        aliases: ['SolS'],
+        groupLinks: ['Constellation'],
+        relationshipHints: [{{ targetName: 'Kael', relationshipType: 'friend' }}]
+      }}
+    }}]
+  }}
+}}));
+""",
+        encoding="utf-8",
+    )
+    mock_agy.chmod(0o755)
+    prev_cfg = authed_client.get("/api/v1/copilot/config").json()
+    authed_client.put("/api/v1/copilot/config", json={"agyBin": str(mock_agy)})
+    try:
+        ing = authed_client.post(
+            "/api/v1/discord/ingest",
+            json={
+                "source": "manual",
+                "mode": "person_profile_editing",
+                "autoApplyProfileDiffs": False,
+                "messages": [
+                    {
+                        "messageId": f"m_t3_18_{suffix}",
+                        "channelId": "dm_sol",
+                        "isDm": True,
+                        "authorId": "555000111222",
+                        "authorUsername": "sol_star",
+                        "content": "My pronouns are they/he and I play synth.",
+                        "timestampMs": int(time.time() * 1000),
+                    }
+                ],
+            },
+        )
+        assert ing.status_code == 201, ing.text
+        prop_id = ing.json()["proposals"][0]["id"]
+        app = authed_client.post(f"/api/v1/discord/proposals/{prop_id}/approve", json={})
+        assert app.status_code == 200, app.text
+        assert app.json()["memberId"] == mem["id"]
+
+        updated_mem = authed_client.get(f"/api/v1/relationships/members/{mem['id']}").json()
+        assert updated_mem["pronouns"] == "they/he"
+        assert "T3_18_MEMBER_DIFF_APPLIED" in (updated_mem.get("notes") or "")
+        edges = authed_client.get("/api/v1/relationships/edges").json()["edges"]
+        assert any(e.get("sourceMemberId") == mem["id"] for e in edges)
+    finally:
+        authed_client.put("/api/v1/copilot/config", json={"agyBin": prev_cfg.get("agyBin") or ""})
+
+
+# =============================================================================
+# T3-19: F19 Discord note_taking & knowledge_saving <-> F9 Mind Space & F2 Vault
+# =============================================================================
+@pytest.mark.tier3
+@pytest.mark.feature("F19")
+@pytest.mark.feature("F9")
+def test_t3_19_discord_note_taking_knowledge_saving_mindspace(
+    authed_client: AdstraticaApiClient,
+    temp_vault: SeededVault,
+    tmp_path: Path,
+) -> None:
+    suffix = uuid.uuid4().hex[:6]
+    layer_id = _extract_id(
+        authed_client.post("/api/v1/mindspace/layers", json={"name": f"T3-19-Discord-{suffix}"}).json(),
+        "id",
+        "layerId",
+    )
+    note_rel = f"discord/t3_19_{suffix}.md"
+    mock_agy = tmp_path / "mock-agy-t3-19.mjs"
+    mock_agy.write_text(
+        f"""#!/usr/bin/env node
+console.log(JSON.stringify({{
+  structured_output: {{
+    notes: '### Discord Capture\\n- Captured T3_19_DISCORD_NOTE_{suffix}.',
+    summary: 'Captured note.',
+    cues: [],
+    entities: [{{ name: 'Starlight Archive {suffix}', type: 'Location', aliases: [], summary: 'Vault.' }}]
+  }}
+}}));
+""",
+        encoding="utf-8",
+    )
+    mock_agy.chmod(0o755)
+    prev_cfg = authed_client.get("/api/v1/copilot/config").json()
+    authed_client.put("/api/v1/copilot/config", json={"agyBin": str(mock_agy)})
+    try:
+        ing = authed_client.post(
+            "/api/v1/discord/ingest",
+            json={
+                "source": "firefox_extension",
+                "mode": "note_taking",
+                "targetNotePath": note_rel,
+                "targetLayerId": layer_id,
+                "messages": [
+                    {
+                        "messageId": f"m_t3_19_{suffix}",
+                        "channelId": "c1",
+                        "authorId": "u1",
+                        "authorUsername": "alice",
+                        "content": f"Log T3_19_DISCORD_NOTE_{suffix}",
+                        "timestampMs": int(time.time() * 1000),
+                    }
+                ],
+            },
+        )
+        assert ing.status_code == 201, ing.text
+        assert len(ing.json()["job"]["summary"].get("noteNodeIds", [])) >= 1
+        assert f"T3_19_DISCORD_NOTE_{suffix}" in (temp_vault.vault_dir / note_rel).read_text(encoding="utf-8")
+
+        bundle = authed_client.get(f"/api/v1/mindspace/layers/{layer_id}").json()
+        assert any(n.get("file") == note_rel for n in bundle.get("nodes", []))
+    finally:
+        authed_client.put("/api/v1/copilot/config", json={"agyBin": prev_cfg.get("agyBin") or ""})
+
+
+# =============================================================================
+# T3-20: F21 Copilot Audio Upload <-> F2 Vault Markers & FTS5 <-> F9 Mind Space
+# =============================================================================
+@pytest.mark.tier3
+@pytest.mark.feature("F21")
+@pytest.mark.feature("F9")
+@pytest.mark.feature("F2")
+def test_t3_20_copilot_audio_upload_vault_fts5_mindspace(
+    authed_client: AdstraticaApiClient,
+    temp_vault: SeededVault,
+    live_whisper_url: str,
+    e2e_config: E2EConfig,
+    tmp_path: Path,
+) -> None:
+    suffix = uuid.uuid4().hex[:6]
+    note_rel = f"sessions/t3_20_{suffix}.md"
+    _upsert_vault_note(authed_client, note_rel, f"# Audio Note {suffix}\n\nUSER_PREFACE_{suffix}\n")
+
+    wav_path = tmp_path / f"t3_20_{suffix}.wav"
+    ffmpeg_bin = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
+    if e2e_config.run_live_llm:
+        espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
+        assert espeak_bin
+        raw_wav = tmp_path / "raw.wav"
+        subprocess.run(
+            [
+                espeak_bin,
+                "-s",
+                "145",
+                "-w",
+                str(raw_wav),
+                "Archmage Solen discovered the Zephyr Beacon near Elderglen and met Lady Elara at the Obsidian Gate.",
+            ],
+            check=True,
+            timeout=15,
+        )
+        subprocess.run([ffmpeg_bin, "-y", "-v", "error", "-i", str(raw_wav), "-c:a", "pcm_s16le", str(wav_path)], check=True, timeout=15)
+    else:
+        subprocess.run(
+            [ffmpeg_bin, "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1.2", "-c:a", "pcm_s16le", str(wav_path)],
+            check=True,
+            timeout=15,
+        )
+
+    mock_agy = tmp_path / "mock-agy-t3-20.mjs"
+    mock_agy.write_text(
+        f"""#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args.includes('--json-schema')) {{
+  console.log(JSON.stringify({{
+    structured_output: {{
+      notes: '- Discovered ZephyrBeacon{suffix} inside Elderglen.',
+      rollingSummary: 'Found ZephyrBeacon{suffix}.',
+      cues: [],
+      entities: [{{ name: 'ZephyrBeacon{suffix}', type: 'Artifact', aliases: [], summary: 'Beacon.' }}]
+    }}
+  }}));
+}} else {{
+  console.log(JSON.stringify({{ response: '## Recap\\n- Found ZephyrBeacon{suffix}.' }}));
+}}
+""",
+        encoding="utf-8",
+    )
+    mock_agy.chmod(0o755)
+    prev_cfg = authed_client.get("/api/v1/copilot/config").json()
+    authed_client.put(
+        "/api/v1/copilot/config",
+        json={
+            "whisperUrl": live_whisper_url,
+            "agyBin": "/home/prime/.local/bin/agy" if e2e_config.run_live_llm else str(mock_agy),
+        },
+    )
+    try:
+        up = authed_client.post(
+            "/api/v1/copilot/analyze-audio",
+            data={"profileId": "ttrpg-session", "language": "en", "targetNotePath": note_rel},
+            files={"file": (wav_path.name, wav_path.read_bytes(), "audio/wav")},
+            timeout=120.0,
+        )
+        assert up.status_code == 202, up.text
+        job = up.json()
+        state = _poll_until(
+            lambda: (
+                lambda r: r if r.get("status") in ("done", "failed", "cancelled") else None
+            )(authed_client.get(f"/api/v1/copilot/sessions/{job['sessionId']}/jobs/{job['jobId']}").json()),
+            timeout_s=150.0,
+            desc="T3-20 audio job completion",
+        )
+        assert state["status"] == "done", state
+
+        md = (temp_vault.vault_dir / note_rel).read_text(encoding="utf-8")
+        assert f"USER_PREFACE_{suffix}" in md
+        start_marker = "<!-- ADSTRATICA:COPILOT_NOTES:START -->"
+        end_marker = "<!-- ADSTRATICA:COPILOT_NOTES:END -->"
+        assert start_marker in md and end_marker in md
+        marker_body = md.split(start_marker, 1)[1].split(end_marker, 1)[0].strip()
+        assert marker_body and "(no transcript yet)" not in marker_body, f"Empty/synthetic Copilot markers: {marker_body!r}"
+
+        # Verify FTS5 indexes the newly written marker content (not only USER_PREFACE)
+        assert authed_client.post("/api/v1/vault/sync").status_code == 200
+        import re as _re
+
+        marker_tokens = [w for w in _re.findall(r"[A-Za-z0-9_]{5,}", marker_body) if w.lower() not in ("start", "notes")]
+        assert marker_tokens, f"No searchable tokens in Copilot marker body: {marker_body!r}"
+        search_q = f"ZephyrBeacon{suffix}" if not e2e_config.run_live_llm else max(marker_tokens, key=len)
+        fts = authed_client.get("/api/v1/vault/search", params={"q": search_q})
+        assert fts.status_code == 200
+        fts_hits = _extract_list(fts.json(), "results", "notes", "items", "hits")
+        assert any(note_rel in json.dumps(h) for h in fts_hits), f"Expected {note_rel} for query {search_q!r}: {fts_hits}"
+
+        # Create & verify a Mind Space entity node from the uploaded session
+        layer_id = _extract_id(
+            authed_client.post("/api/v1/mindspace/layers", json={"name": f"T3-20-Layer-{suffix}"}).json(),
+            "id",
+            "layerId",
+        )
+        sess_detail = authed_client.get(f"/api/v1/copilot/sessions/{job['sessionId']}").json()
+        entities = sess_detail.get("entities", [])
+        fresh_ent = next((e for e in entities if not e.get("duplicate")), None)
+        if fresh_ent is not None:
+            cn = authed_client.post(
+                f"/api/v1/copilot/sessions/{job['sessionId']}/entities/{fresh_ent['id']}/create-node",
+                json={"layerId": layer_id},
+            )
+            expected_name = str(fresh_ent["name"])
+        else:
+            expected_name = f"ZephyrNode-{suffix}"
+            cn = authed_client.post(
+                f"/api/v1/copilot/sessions/{job['sessionId']}/entities/new/create-node",
+                json={"name": expected_name, "type": "Artifact", "summary": "Discovered beacon", "layerId": layer_id},
+            )
+        assert cn.status_code == 201, cn.text
+        assert cn.json().get("created") is True
+
+        bundle = authed_client.get(f"/api/v1/mindspace/layers/{layer_id}").json()
+        assert any(expected_name in json.dumps(n) for n in bundle.get("nodes", [])), bundle
+    finally:
+        authed_client.put(
+            "/api/v1/copilot/config",
+            json={"whisperUrl": prev_cfg.get("whisperUrl") or "", "agyBin": prev_cfg.get("agyBin") or ""},
+        )

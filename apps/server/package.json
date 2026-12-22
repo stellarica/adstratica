@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@adstratica/shared": "workspace:*",
+    "@fastify/multipart": "^10.1.10",
     "@fastify/static": "^11.0.0",
     "@fastify/websocket": "^11.3.7",
     "fastify": "^5.12.8",

@@ -1,7 +1,10 @@
 import { useRef, useState, type PointerEvent, type WheelEvent } from 'react';
 import type {
+  CalendarMindspaceSourceKind,
   CodeExecResult,
   FloatingZNote,
+  HydratedCalendarEventCard,
+  MindspaceCalendarNodeUpdateRequest,
   MindspaceCrossLayerLink,
   MindspaceEdge,
   MindspaceGhostPreview,
@@ -55,6 +58,19 @@ export interface InfiniteCanvasProps {
   onDeleteZNote: (noteId: string) => void;
   onRequestRunCode: (blockId: string, language: string, code: string) => void;
   onOpenWikilink: (target: string) => void;
+  onUpdateCalendarNode?: (
+    nodeId: string,
+    patch: MindspaceCalendarNodeUpdateRequest,
+  ) => Promise<void> | void;
+  onOpenCalendarLinkModal?: (node: MindspaceNode) => void;
+  onUnlinkCalendarEvent?: (
+    nodeId: string,
+    sourceKind: CalendarMindspaceSourceKind,
+    sourceId: string,
+  ) => Promise<void> | void;
+  onJumpToCalendar?: (ev: HydratedCalendarEventCard) => void;
+  onOpenDiagramEditor?: (node: MindspaceNode) => void;
+  onUpdateNodeExtra?: (nodeId: string, extraPatch: Record<string, unknown>) => Promise<void> | void;
 }
 
 export function InfiniteCanvas({
@@ -95,6 +111,12 @@ export function InfiniteCanvas({
   onDeleteZNote,
   onRequestRunCode,
   onOpenWikilink,
+  onUpdateCalendarNode,
+  onOpenCalendarLinkModal,
+  onUnlinkCalendarEvent,
+  onJumpToCalendar,
+  onOpenDiagramEditor,
+  onUpdateNodeExtra,
 }: InfiniteCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [isPanning, setIsPanning] = useState(false);
@@ -308,6 +330,12 @@ export function InfiniteCanvas({
             onDelete={onDeleteNode}
             onRequestRunCode={onRequestRunCode}
             onOpenWikilink={onOpenWikilink}
+            onUpdateCalendarNode={onUpdateCalendarNode}
+            onOpenCalendarLinkModal={onOpenCalendarLinkModal}
+            onUnlinkCalendarEvent={onUnlinkCalendarEvent}
+            onJumpToCalendar={onJumpToCalendar}
+            onOpenDiagramEditor={onOpenDiagramEditor}
+            onUpdateNodeExtra={onUpdateNodeExtra}
           />
         ))}
 

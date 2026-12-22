@@ -1,4 +1,4 @@
-"""Central catalog metadata and coverage invariants for all 180 Adstratica E2E tests."""
+"""Central catalog metadata and coverage invariants for all 268 Adstratica E2E tests."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
 
-ALL_FEATURES: tuple[str, ...] = tuple(f"F{i}" for i in range(1, 15))
+ALL_FEATURES: tuple[str, ...] = tuple(f"F{i}" for i in range(1, 23))
 
 
 @dataclass(frozen=True)
@@ -484,6 +484,238 @@ TEST_CATALOG: tuple[TestCaseMeta, ...] = (
        "Multi-Platform Build Parity & Bidirectional Offline Conflict Reconciliation",
        "CLI+HTTP+File/DB",
        "Web/Tauri/Android build artifact checks + concurrent vault/SQLite & MiHogar LWW conflict resolution."),
+
+    # =========================================================================
+    # F15: Publishing & Sharing + Cloudflare Tunnel Isolation (Tier 1: 5, Tier 2: 5)
+    # =========================================================================
+    _m("F15-T1-01", 1, "F15", "Publish Mind Space Layer with Calendar Card, IT Diagram, Manim Snapshot & Z-Note", "HTTP+DOM",
+       "Publish layer via API/UI and verify unauthenticated PublicShareView renders all 3 card types + visible Z-note."),
+    _m("F15-T1-02", 1, "F15", "Share Lifecycle: Create, Update Options, Unpublish, Republish & Delete", "HTTP+DOM",
+       "ShareLayerModal & API toggle includeCalendarCards/Diagrams/Manim/ZNotes, unpublish (404/410), and republish."),
+    _m("F15-T1-03", 1, "F15", "Passphrase-Protected Share Unlock Flow", "HTTP+DOM",
+       "Passphrase-protected share rejects unauthenticated GET without secret, unlocks via POST /unlock & UI prompt."),
+    _m("F15-T1-04", 1, "F15", "Cross-Layer Link Navigation Between Published Shares", "HTTP+DOM",
+       "Cross-layer link to another published share exposes targetShareSlug while omitting unpublished targets."),
+    _m("F15-T1-05", 1, "F15", "Fenced Markdown Diagram & Manim Snapshot Resolution in Public Share", "HTTP",
+       "Markdown note with fenced adstratica-diagram and manim resolves inline SVG and cached poster snapshot without bwrap."),
+    _m("F15-T2-01", 2, "F15", "Cloudflare Tunnel Per-IP Passphrase Rate Limiting (429) Isolation", "HTTP",
+       "Wrong passphrases from CF-Connecting-IP A trigger 429 lockout while IP B and owner auth remain unaffected."),
+    _m("F15-T2-02", 2, "F15", "Private Module Route & Mutation Isolation for Tunnel Visitors", "HTTP",
+       "Anonymous tunnel visitor receives 401 on all private module prefixes and 401/404 on /api/v1/public/* mutations."),
+    _m("F15-T2-03", 2, "F15", "Zero Private Metadata, Hidden Z-Note & Invisible Link Leakage", "HTTP",
+       "Public payload omits hidden Z-notes, invisible cross-layer links, vault paths, homeId/accountId/amountClp, and unpublished layers."),
+    _m("F15-T2-04", 2, "F15", "Expired & Unpublished Share Access Rejection", "HTTP+DOM",
+       "Expired (expiresAtMs <= now) and unpublished shares return 404/410 and clean error state in PublicShareView."),
+    _m("F15-T2-05", 2, "F15", "XSS / SSRF Sanitization & Zero bwrap Execution on Public Share", "HTTP+DOM",
+       "Malicious <script>/on*/javascript:/http-img payloads sanitized in public response/DOM; unrendered Manim never runs bwrap."),
+
+    # =========================================================================
+    # F16: Calendar Event Cards in Mind Space (Tier 1: 5, Tier 2: 5)
+    # =========================================================================
+    _m("F16-T1-01", 1, "F16", "Place Existing & Inline MiHogar/Finance Events on Mind Space Layer", "HTTP+DOM",
+       "Place MiHogar task/activity & inline Finance deadline on layer; verify JSON Canvas 1.0 + CalendarEventModal UI."),
+    _m("F16-T1-02", 1, "F16", "Bidirectional Title, Date & Completion Sync Between Mind Space & Calendar", "HTTP+DOM",
+       "PATCH /calendar-nodes/:nodeId updates task/chore/day-off/Finance deadline and marks PENDING_UPLOAD."),
+    _m("F16-T1-03", 1, "F16", "Reference Link Between Mind Space Note & Calendar Event + Jump-to-Calendar", "HTTP+DOM",
+       "POST /calendar-links creates reference link, hydrates linkedMindspaceRefs, and navigates cleanly in UI."),
+    _m("F16-T1-04", 1, "F16", "Calendar Event Cards in Mind Space PDF Export", "HTTP+CLI",
+       "Exporting layer with Calendar Event cards produces Poppler-verified PDF containing card title, badge, and CLP amount."),
+    _m("F16-T1-05", 1, "F16", "Playwright Calendar Card Rendering & Completion Toggle in Mind Space", "DOM+HTTP",
+       "MindspaceWorkspace renders calendar-event-card-* and toggles completion cleanly with persistence."),
+    _m("F16-T2-01", 2, "F16", "Tombstoned/Archived Calendar Event Fallback & 409 ARCHIVED_CALENDAR_EVENT", "HTTP",
+       "Deleted calendar task degrades gracefully to archived badge and rejects PATCH with 409 ARCHIVED_CALENDAR_EVENT."),
+    _m("F16-T2-02", 2, "F16", "Duplicate Mark-Done Guard on Finance Deadline Card (409)", "HTTP",
+       "Completing an already-paid Finance deadline card twice returns 409 without double balance deduction."),
+    _m("F16-T2-03", 2, "F16", "Invalid sourceKind, Missing Event & Invalid Date Validation (400/404)", "HTTP",
+       "Invalid sourceKind, nonexistent sourceId, or malformed startDateIso returns 400/404 cleanly."),
+    _m("F16-T2-04", 2, "F16", "Delete Calendar Link Cleanup & Non-Mutation of Source Event", "HTTP",
+       "DELETE /calendar-links/:id removes reference link without deleting underlying Calendar event or Mind Space node."),
+    _m("F16-T2-05", 2, "F16", "Unauthenticated Calendar-Mindspace Endpoints Return 401", "HTTP",
+       "Unauthenticated requests to /calendar-nodes, /calendar-links, and /calendar/events return 401."),
+
+    # =========================================================================
+    # F17: IT Diagrams (Tier 1: 5, Tier 2: 5)
+    # =========================================================================
+    _m("F17-T1-01", 1, "F17", "Create & Update *.diagram.json Vault File & Mind Space Diagram Node", "HTTP+File/DB",
+       "POST /layers/:id/diagrams creates *.diagram.json on disk & JSON Canvas 1.0 file node; PATCH updates & syncs."),
+    _m("F17-T1-02", 1, "F17", "Playwright DiagramEditor Stencil Placement, Orthogonal Connector & Zone Grouping", "DOM+HTTP",
+       "DiagramEditor places IT stencils, adds orthogonal connector, saves changes, and renders DiagramRenderer SVG."),
+    _m("F17-T1-03", 1, "F17", "Inline Fenced ```adstratica-diagram Markdown Rendering", "DOM+HTTP",
+       "Markdown note with fenced adstratica-diagram renders inline SVG inside Mind Space node cleanly."),
+    _m("F17-T1-04", 1, "F17", "PDF Export Inline SVG Verification for Diagrams", "HTTP+CLI",
+       "PDF export embeds inline SVG for standalone and Markdown diagrams; Poppler pdftotext & pdftoppm verify non-blank."),
+    _m("F17-T1-05", 1, "F17", "Disk-to-SQLite *.diagram.json Sync Round-Trip", "File/DB+HTTP",
+       "External edit to *.diagram.json on disk updates SQLite and Mind Space layer bundle on /vault/sync."),
+    _m("F17-T2-01", 2, "F17", "Path Traversal & Non-.diagram.json Extension Rejection (400)", "HTTP+File/DB",
+       "Traversal paths, hidden segments, and non-.diagram.json paths return 400 INVALID_PATH with zero files written."),
+    _m("F17-T2-02", 2, "F17", "Malformed ```adstratica-diagram JSON Graceful Error Banner", "DOM+HTTP",
+       "Broken JSON inside fenced adstratica-diagram renders graceful fallback error banner without crashing UI."),
+    _m("F17-T2-03", 2, "F17", "XSS & CSS-SSRF Sanitization Inside Diagram Labels & PDF Export", "HTTP+DOM",
+       "<script>/onerror/url(http://canary) payloads inside diagram nodes are sanitized with zero SSRF/XSS execution."),
+    _m("F17-T2-04", 2, "F17", "Invalid Diagram Schema & Unknown Stencil Validation (400)", "HTTP",
+       "Bad schemaVersion, wrong kind, or unknown stencil ID rejected with 400 VALIDATION_ERROR."),
+    _m("F17-T2-05", 2, "F17", "Unauthenticated Diagram Vault & Mind Space Routes Return 401", "HTTP",
+       "Unauthenticated calls to /vault/diagrams* and /mindspace/*/diagrams* return 401."),
+
+    # =========================================================================
+    # F18: Manim CE + bwrap + PDF Export (Tier 1: 5, Tier 2: 5)
+    # =========================================================================
+    _m("F18-T1-01", 1, "F18", "Real Installed Manim CE Venv Status & Approved bwrap Render + SSE", "HTTP",
+       "GET /manim/status confirms real manim-venv; approved POST /manim/render emits 202 and SSE completed event."),
+    _m("F18-T1-02", 1, "F18", "Range 206 MP4 Streaming, Poster PNG Variant & LRU Cache Hit", "HTTP",
+       "GET /manim/media/:key supports 200, Range 206, 416, ?variant=poster PNG, and repeat render returns 200 cached."),
+    _m("F18-T1-03", 1, "F18", "GIF Format & Quality Selection Render Inside bwrap", "HTTP",
+       "Approved GIF render produces valid GIF89a media artifact + poster PNG inside bwrap."),
+    _m("F18-T1-04", 1, "F18", "Playwright ManimBlockPlayer Render & Video/Poster Display", "DOM+HTTP",
+       "ManimBlockPlayer renders code block without auto-running, triggers approved render, and displays video/poster."),
+    _m("F18-T1-05", 1, "F18", "PDF Export Embeds Cached Manim Poster Snapshot Without Running bwrap", "HTTP+CLI",
+       "PDF export embeds cached poster PNG for Manim nodes/blocks without invoking bwrap; Poppler verifies non-blank."),
+    _m("F18-T2-01", 2, "F18", "Approval Gate & codeHash Mismatch Rejection (403)", "HTTP",
+       "approved=false, missing approval, or SHA-256 codeHash mismatch returns 403 without spawning bwrap."),
+    _m("F18-T2-02", 2, "F18", "bwrap Network Escape Probe (--unshare-all / Loopback & External)", "HTTP",
+       "Manim scene attempting socket.connect to 1.1.1.1 or host loopback fails inside bwrap namespace."),
+    _m("F18-T2-03", 2, "F18", "bwrap Host Filesystem & Secret Read Escape Probe", "HTTP",
+       "Manim scene attempting to read host canary file, /etc/shadow, or SQLite DB fails inside bwrap."),
+    _m("F18-T2-04", 2, "F18", "bwrap TeX shell_escape / \\write18 / openin_any=p Escape Probe", "HTTP",
+       "Manim/pdflatex attempting \\immediate\\write18 or \\input{/etc/os-release} is blocked by restrictive texmf.cnf."),
+    _m("F18-T2-05", 2, "F18", "Render Cancel Orphan PID Cleanup & cacheKey Traversal Rejection", "HTTP",
+       "POST /manim/jobs/:id/cancel kills sandbox process group with 0 orphan PIDs; bad cacheKey returns 400."),
+
+    # =========================================================================
+    # F19: Discord Ingestion & DSL Security (Tier 1: 5, Tier 2: 5)
+    # =========================================================================
+    _m("F19-T1-01", 1, "F19", "Encrypted Config, Pairing Token, Catalog Sync & Rule CRUD", "HTTP+File/DB",
+       "PUT /discord/config encrypts secrets (enc:v1:), pairing token authenticates, catalog sync & rules CRUD work."),
+    _m("F19-T1-02", 1, "F19", "note_taking & knowledge_saving Modes Write Markers & Mind Space Nodes", "HTTP+File/DB",
+       "note_taking places marker-bounded note + Mind Space node on targetLayerId; knowledge_saving dedupes aliases."),
+    _m("F19-T1-03", 1, "F19", "person_profile_editing Review Queue Updates RelEntity & targetMemberId", "HTTP",
+       "Review queue approve/apply updates Phase 8 RelEntity AND targetMemberId RelSystemMember + edge sourceMemberId."),
+    _m("F19-T1-04", 1, "F19", "Offline Discord Data Package ZIP Upload & Custom Profile Ingest", "HTTP",
+       "POST /discord/ingest/zip parses Discord export ZIP, filters via DSL, and writes custom profile markers."),
+    _m("F19-T1-05", 1, "F19", "Playwright DiscordWorkspace GUI <-> DSL Query Builder & Autocomplete", "DOM+HTTP",
+       "DiscordWorkspace renders QueryFilterBuilder, triggers autocomplete suggestions, and creates/deletes scan rules."),
+    _m("F19-T2-01", 2, "F19", "Discord DSL SQL Injection Probes (DROP, --, /* */, UNION, PRAGMA)", "HTTP",
+       "POST /dsl/validate and /rules reject SQLi patterns with 400 INJECTION_BLOCKED."),
+    _m("F19-T2-02", 2, "F19", "Discord DSL ReDoS Catastrophic Regex Probe (400 UNSAFE_REGEX)", "HTTP",
+       "Nested quantifiers (a+)+ and unsafe regexes in MATCHES return 400 UNSAFE_REGEX."),
+    _m("F19-T2-03", 2, "F19", "Discord DSL Excessive Nesting, Unterminated Strings & Bad Dates", "HTTP",
+       "Depth >32 parentheses, unclosed strings, invalid LIMIT, and invalid calendar dates return 400."),
+    _m("F19-T2-04", 2, "F19", "Discord ZIP Slip Path Traversal & Corrupt Archive Rejection", "HTTP",
+       "ZIP entries with ../ traversal or non-ZIP payloads return 400 ZIP_PARSE_ERROR without writing outside."),
+    _m("F19-T2-05", 2, "F19", "message_id Idempotent Deduplication & Unauthenticated 401 Guard", "HTTP",
+       "Re-ingesting identical messageIds dedupes 100%; unauthenticated /api/v1/discord/* routes return 401."),
+
+    # =========================================================================
+    # F20: Phase 8 Relationships (Tier 1: 5, Tier 2: 5)
+    # =========================================================================
+    _m("F20-T1-01", 1, "F20", "Self System DID Sync Preserving Custom Member Notes & Enclosed Mind Space", "HTTP",
+       "POST /self/sync-did syncs DID alters at level 0 preserving custom notes; system entities auto-provision layers."),
+    _m("F20-T1-02", 1, "F20", "Dual-Polarity Rings (+k / -k Shared Ring, 0 Center, null Outer) in UI", "DOM+HTTP",
+       "RingGraphView renders +1 and -1 entities on shared ring 1, Self at center 0, and null affinity on outer ring."),
+    _m("F20-T1-03", 1, "F20", "Network View Perspective Switch, Polycule Expansion & Centrality Panel", "DOM+HTTP",
+       "NetworkGraphView expands plural systems, switches perspective, and displays centrality inspector metrics."),
+    _m("F20-T1-04", 1, "F20", "Optionally-Labeled Groups & polycul.es JSON Import/Export Round-Trip", "HTTP",
+       "Labeled & unlabeled (label=null) groups, polycul.es D3/deniz-blue import/export round-trip cleanly."),
+    _m("F20-T1-05", 1, "F20", "Exact Graph Centrality Verification (S_5, P_5, C_4) via API/Graph", "HTTP",
+       "Creating Star S_5, Path P_5, and Cycle C_4 topologies yields exact server graph snapshot & centrality rankings."),
+    _m("F20-T2-01", 2, "F20", "Reject affinityLevel === 0 on Non-Self Entities (400)", "HTTP",
+       "Creating or updating non-self entity with affinityLevel=0 returns 400 validation error."),
+    _m("F20-T2-02", 2, "F20", "Strict Indifference Isolation & hideIndifferent Toggle", "DOM+HTTP",
+       "null affinity entity has zero direct edges to perspective and hides cleanly when hideIndifferent is toggled."),
+    _m("F20-T2-03", 2, "F20", "Disconnected Graph Centrality Zero NaN/Infinity Guard", "DOM+HTTP",
+       "Disconnected components and isolated indifferent nodes render cleanly in NetworkGraphView with finite metrics."),
+    _m("F20-T2-04", 2, "F20", "Malformed Import JSON & System-Only Mindspace Endpoint Guard (400)", "HTTP",
+       "Malformed import JSON returns 400 without mutating graph; POST /entities/:personId/mindspace returns 400."),
+    _m("F20-T2-05", 2, "F20", "Unauthenticated /api/v1/relationships/* Routes Return 401", "HTTP",
+       "All /api/v1/relationships/* endpoints enforce Bearer auth and return 401 unauthenticated."),
+
+    # =========================================================================
+    # F21: Copilot Audio Upload (Tier 1: 5, Tier 2: 5)
+    # =========================================================================
+    _m("F21-T1-01", 1, "F21", "MP3, OGG & WAV Batch Audio Upload via whisper-server + agy & Zero Temp Files", "HTTP+File/DB",
+       "Real ffmpeg MP3/OGG/WAV uploads via /analyze-audio & /upload-audio complete cleanly with zero leftover temps."),
+    _m("F21-T1-02", 1, "F21", "Multi-Chunk SSE Progress Lifecycle, [HH:MM:SS] Offsets & Marker Writes", "HTTP+File/DB",
+       "SSE emits decoding->transcribing->analyzing->recapping->done with [HH:MM:SS] timestamps and marker-bounded notes."),
+    _m("F21-T1-03", 1, "F21", "Context Folder Injection, Entity Alias Dedupe & 1-Click Mind Space Node", "HTTP+File/DB",
+       "Upload uses contextFolder, dedupes against vault aliases, and creates Mind Space node via 1-click endpoint."),
+    _m("F21-T1-04", 1, "F21", "Playwright CopilotWorkspace Upload Audio UI Flow", "DOM+HTTP",
+       "CopilotWorkspace file input uploads WAV fixture, displays progress stages, and finishes at Done without errors."),
+    _m("F21-T1-05", 1, "F21", "Streaming >5 MiB WAV Multipart Upload While Preserving 5 MiB JSON Limit", "HTTP+File/DB",
+       ">5.5 MiB WAV multipart upload succeeds (202 -> done) while >5 MiB JSON payload returns 413."),
+    _m("F21-T2-01", 2, "F21", "Reject Non-Audio Text, Corrupt WAV & Video-Track WebM (400 + Cleanup)", "HTTP+File/DB",
+       "Fake .mp3 text, truncated .wav, and video-track .webm return 400 and leave zero temp audio artifacts."),
+    _m("F21-T2-02", 2, "F21", "Cancel Mid-Transcription Leaves Cancelled Status & Zero Temp Files", "HTTP+File/DB",
+       "POST /jobs/:jobId/cancel aborts running upload job cleanly with status=cancelled and zero temp leftovers."),
+    _m("F21-T2-03", 2, "F21", "Upstream whisper-server / agy Failure Cleanup & Zero Synthetic Outputs", "HTTP+File/DB",
+       "Downstream failure marks job failed with structured error, empty notes/recap, and zero temp files."),
+    _m("F21-T2-04", 2, "F21", "Path Traversal in targetNotePath & Unknown profileId Rejection", "HTTP",
+       "Multipart upload with ../ traversal in targetNotePath or unknown profileId returns 400/404 with cleanup."),
+    _m("F21-T2-05", 2, "F21", "Unauthenticated Audio Upload & Job Endpoints Return 401", "HTTP",
+       "Unauthenticated /analyze-audio, /upload-audio, /jobs/:id, and /cancel return 401."),
+
+    # =========================================================================
+    # F22: Signed OTA Updates & Cross-Platform Packaging (Tier 1: 5, Tier 2: 5)
+    # =========================================================================
+    _m("F22-T1-01", 1, "F22", "releaseSignerCli Keygen, Manifest Signing & Archive Verification", "CLI+File/DB",
+       "releaseSignerCli.js generates Ed25519 keys, signs ReleaseManifest, and verifies staged archive cleanly."),
+    _m("F22-T1-02", 1, "F22", "Authenticated /updates/status, /check & Signed Tauri/Android/Firefox Feeds", "HTTP",
+       "/updates/check issues ufeed_ token; Tauri (200/204), Android, Firefox updates.json, and artifact download verify."),
+    _m("F22-T1-03", 1, "F22", "Playwright UpdatesSettingsPanel UI Check & Version Display", "DOM+HTTP",
+       "Settings Updates tab displays Server/Web/Copilot/Firefox versions and triggers check-for-updates cleanly."),
+    _m("F22-T1-04", 1, "F22", "Cross-Platform Built Artifacts & SHA-256 Parity Verification", "CLI+File/DB",
+       "Verifies web/dist, Tauri desktop binary, Android APK + web-dist.zip, Firefox .xpi, and release SHA256SUMS parity."),
+    _m("F22-T1-05", 1, "F22", "ota-apply.sh Healthy Apply & VACUUM INTO Backup Verification", "CLI+File/DB",
+       "Isolated ota-apply.sh simulation verifies signature, creates SQLite backup, and syncs server + copilot cleanly."),
+    _m("F22-T2-01", 2, "F22", "Tampered Artifact SHA-256 & Forged Ed25519 Signature Rejection (422)", "HTTP+CLI",
+       "Tampered artifact or forged manifest signature returns 422 on download/apply and exits non-zero in CLI."),
+    _m("F22-T2-02", 2, "F22", "ota-apply.sh Auto-Rollback on Health Failure (Exit 75)", "CLI+File/DB",
+       "Simulated 503 health check causes ota-apply.sh to exit 75 and restore previous symlink + copilot files."),
+    _m("F22-T2-03", 2, "F22", "Server Apply Confirmation & Backup Flag Guard (400)", "HTTP",
+       "POST /updates/server/apply without confirm=true or createBackup=true returns 400."),
+    _m("F22-T2-04", 2, "F22", "Scoped Feed Token Isolation & SemVer Channel Gating", "HTTP",
+       "ufeed_ token cannot access owner /server/apply (401); stable channel ignores beta pre-releases."),
+    _m("F22-T2-05", 2, "F22", "Unauthenticated Updates Admin & Feed Endpoints Return 401", "HTTP",
+       "Unauthenticated calls to /updates/status, /check, /feeds/*, and /artifacts/* return 401."),
+
+    # =========================================================================
+    # Tier 3 Additions: Cross-Feature v0.2 Combinations (T3-17..T3-20)
+    # =========================================================================
+    _m("T3-17", 3, "F15,F16,F17,F18",
+       "Publishing & Sharing <-> Calendar Card + IT Diagram + Manim Snapshot + Isolation",
+       "HTTP+DOM",
+       "Published layer renders Calendar card, IT Diagram SVG, and Manim poster PNG publicly while hiding private data."),
+    _m("T3-18", 3, "F19,F20",
+       "Discord person_profile_editing (targetMemberId) <-> Phase 8 Relationships System Member",
+       "HTTP",
+       "Discord profile proposal targeting RelSystemMember updates member notes/pronouns/metadata & edge sourceMemberId."),
+    _m("T3-19", 3, "F19,F9",
+       "Discord note_taking & knowledge_saving <-> Mind Space Layer Nodes & Vault Sync",
+       "HTTP+File/DB",
+       "Discord note_taking creates marker-bounded vault note AND places Mind Space node on targetLayerId cleanly."),
+    _m("T3-20", 3, "F21,F9,F2",
+       "Copilot Audio Upload <-> Vault Markers <-> FTS5 Search <-> Mind Space Entity Node",
+       "HTTP+File/DB",
+       "Real WAV upload via whisper-server + agy writes marker-bounded note, indexes in FTS5, and creates Mind Space node."),
+
+    # =========================================================================
+    # Tier 4 Additions: Real-World v0.2 Scenarios (T4-09..T4-12)
+    # =========================================================================
+    _m("T4-09", 4, "F15,F16,F17,F18,F1",
+       "Public Portfolio Share over Simulated Cloudflare Tunnel (Calendar + Diagram + Manim + Isolation)",
+       "HTTP+DOM",
+       "Owner builds Mind Space layer with Calendar card, IT Diagram, approved Manim render, publishes with passphrase & verifies public view + isolation."),
+    _m("T4-10", 4, "F19,F20,F7,F9",
+       "Discord Community + DID System Sync -> Relationships Network + Mind Space Notes",
+       "HTTP+DOM+File/DB",
+       "Sync DID alters to Self, ingest Discord DMs for member diff + notes, approve review queue, inspect Network graph & Mind Space."),
+    _m("T4-11", 4, "F21,F13,F14,F2",
+       "Recorded Session Audio Upload (MP3/OGG/WAV) -> Live SSE -> Vault Markers -> Zero Audio Leftovers",
+       "HTTP+DOM+File/DB",
+       "Upload real MP3/OGG audio via CopilotWorkspace, stream SSE stages, verify marker-bounded notes & 0 temp audio files."),
+    _m("T4-12", 4, "F22,F3,F13",
+       "Signed OTA Release Staging, Feed Verification, SHA-256 Parity & Rollback Drill",
+       "CLI+HTTP+File/DB",
+       "Stage signed release via releaseSignerCli, verify Tauri/Android/Firefox feeds, SHA-256 parity, and ota-apply rollback."),
 )
 
 

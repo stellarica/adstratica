@@ -108,6 +108,25 @@ export interface VaultCanvasDto {
   updatedAtMs: number;
 }
 
+export interface VaultDiagramSummary {
+  id: number;
+  relPath: string;
+  title: string;
+  nodeCount: number;
+  connectorCount: number;
+  updatedAtMs: number;
+}
+
+export interface VaultDiagramDto {
+  id: number;
+  relPath: string;
+  title: string;
+  doc: import('./diagram.js').AdstraticaDiagramDoc;
+  contentHash: string;
+  diskMtimeMs: number;
+  updatedAtMs: number;
+}
+
 export interface VaultLinkEdge {
   sourcePath: string;
   targetRaw: string;

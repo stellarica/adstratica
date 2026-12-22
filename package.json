@@ -12,9 +12,9 @@
     "dev:server": "pnpm --filter @adstratica/shared build && pnpm --filter @adstratica/server dev",
     "dev:web": "pnpm --filter @adstratica/web dev",
     "typecheck": "pnpm -r typecheck",
-    "test:server": "node --test tests/unit/m1/*.test.ts tests/unit/m2/*.test.ts tests/unit/m3/*.test.ts tests/unit/m4/*.test.ts tests/unit/m5/*.test.ts tests/unit/m6/*.test.ts",
+    "test:server": "node --test tests/unit/m1/*.test.ts tests/unit/m2/*.test.ts tests/unit/m3/*.test.ts tests/unit/m4/*.test.ts tests/unit/m5/*.test.ts tests/unit/m6/*.test.ts tests/unit/m8/*.test.ts",
     "test:web": "pnpm --filter @adstratica/web test",
-    "test": "pnpm build:shared && pnpm test:server && pnpm test:web",
+    "test": "pnpm build:shared && pnpm build:server && pnpm test:server && pnpm test:web",
     "tauri": "pnpm --filter @adstratica/desktop tauri",
     "android:sync": "pnpm build:web && pnpm --filter @adstratica/mobile cap:sync",
     "android:build": "JAVA_HOME=/usr/lib/jvm/java-21-openjdk ANDROID_HOME=/home/prime/Android/Sdk pnpm --filter @adstratica/mobile android:build"

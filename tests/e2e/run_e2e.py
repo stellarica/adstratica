@@ -548,7 +548,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--feature",
         action="append",
         default=[],
-        help="Filter by feature ID F1..F14 (comma-separated or repeatable)",
+        help="Filter by feature ID F1..F22 (comma-separated or repeatable)",
     )
     parser.add_argument(
         "--list",

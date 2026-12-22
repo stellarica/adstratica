@@ -1,3 +1,5 @@
+import type { LinkedMindspaceRefDto } from './calendar.js';
+
 export type StorageType = 'AMBIENTE' | 'REFRIGERADO' | 'CONGELADO' | 'QUIMICOS';
 export type VisibilityMode = 'PUBLIC' | 'HIDDEN' | 'CAMOUFLAGED';
 export type VisibilityScope = 'EVERYONE' | 'SELF';
@@ -141,6 +143,7 @@ export interface CalendarActivityDto {
   googleEventId: string | null;
   isDeleted: boolean;
   updatedAtMillis: number;
+  linkedMindspaceRefs?: LinkedMindspaceRefDto[];
 }
 
 export interface CalendarDayOffDto {
@@ -160,6 +163,7 @@ export interface CalendarDayOffDto {
   visibilityScope: VisibilityScope | (string & {});
   isDeleted: boolean;
   updatedAtMillis: number;
+  linkedMindspaceRefs?: LinkedMindspaceRefDto[];
 }
 
 export interface CalendarTaskDto {
@@ -177,6 +181,7 @@ export interface CalendarTaskDto {
   completedAtMillis: number | null;
   isDeleted: boolean;
   updatedAtMillis: number;
+  linkedMindspaceRefs?: LinkedMindspaceRefDto[];
 }
 
 export interface HouseholdChoreDto {
@@ -200,6 +205,7 @@ export interface HouseholdChoreDto {
   completionHistoryJson: string;
   isDeleted: boolean;
   updatedAtMillis: number;
+  linkedMindspaceRefs?: LinkedMindspaceRefDto[];
 }
 
 export interface HomeSummaryDto {

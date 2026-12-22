@@ -18,11 +18,17 @@ import { didRoutes } from './modules/did/routes.js';
 import { financeRoutes } from './modules/finance/routes.js';
 import { mindspaceRoutes } from './modules/mindspace/routes.js';
 import { copilotRoutes } from './modules/copilot/routes.js';
+import { relationshipsRoutes } from './modules/relationships/routes.js';
+import { discordRoutes } from './modules/discord/routes.js';
+import { registerUpdateFeedRoutes, updatesRoutes } from './modules/updates/routes.js';
+import { UpdatesService } from './modules/updates/service.js';
+import { publishingRoutes, registerPublicPublishingRoutes } from './modules/publishing/routes.js';
 
 export interface AdstraticaAppContext {
   app: FastifyInstance;
   db: DatabaseSync;
   vaultService: VaultService;
+  updatesService: UpdatesService;
   config: ServerConfig;
 }
 
@@ -72,7 +78,10 @@ function isAllowedCorsOrigin(origin: string, configuredOrigins: Set<string>): bo
   if (EXACT_ALLOWED_CORS_ORIGINS.has(origin) || configuredOrigins.has(origin)) {
     return true;
   }
-  return /^https?:\/\/(?:localhost|127\.0\.0\.1):\d{1,5}$/.test(origin);
+  return (
+    /^https?:\/\/(?:localhost|127\.0\.0\.1):\d{1,5}$/.test(origin) ||
+    /^moz-extension:\/\/[0-9a-f-]+$/i.test(origin)
+  );
 }
 
 export async function buildServer(
@@ -107,6 +116,7 @@ export async function buildServer(
 
   const db = initDatabase(config.dbPath);
   const vaultService = new VaultService(db, config);
+  const updatesService = new UpdatesService(db, config);
   const rateLimiter = new RateLimiter();
   const requireAuth = createRequireAuthHook(db);
 
@@ -152,7 +162,8 @@ export async function buildServer(
       reply.header('Vary', 'Origin');
       if (isAllowedCorsOrigin(origin, configuredCorsOrigins)) {
         reply.header('Access-Control-Allow-Origin', origin);
-        reply.header('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+        reply.header('Access-Control-Allow-Headers', 'Authorization, Content-Type, Range, X-Share-Passphrase');
+        reply.header('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length');
         reply.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       }
     }
@@ -193,7 +204,7 @@ export async function buildServer(
     const row = db.prepare(`SELECT COUNT(*) AS cnt FROM users`).get() as { cnt: number };
     const payload: HealthResponse = {
       status: 'ok',
-      version: '0.1.0',
+      version: config.serverVersion,
       initialized: Number(row.cnt) > 0,
       uptimeSec: Math.floor((Date.now() - startedAtMs) / 1000),
     };
@@ -201,6 +212,8 @@ export async function buildServer(
   });
 
   registerPublicAuthRoutes(app, { db, config, rateLimiter });
+  await registerUpdateFeedRoutes(app, { db, config, updatesService });
+  await registerPublicPublishingRoutes(app, { db, vaultService, config });
 
   // Protected /api/v1 scope
   await app.register(async (protectedApp) => {
@@ -216,6 +229,23 @@ export async function buildServer(
     await protectedApp.register(financeRoutes, { prefix: '/api/v1/finance', ...moduleCtx });
     await protectedApp.register(mindspaceRoutes, { prefix: '/api/v1/mindspace', ...moduleCtx });
     await protectedApp.register(copilotRoutes, { prefix: '/api/v1/copilot', ...moduleCtx });
+    await protectedApp.register(relationshipsRoutes, {
+      prefix: '/api/v1/relationships',
+      ...moduleCtx,
+    });
+    await protectedApp.register(discordRoutes, {
+      prefix: '/api/v1/discord',
+      ...moduleCtx,
+    });
+    await protectedApp.register(updatesRoutes, {
+      prefix: '/api/v1/updates',
+      ...moduleCtx,
+      updatesService,
+    });
+    await protectedApp.register(publishingRoutes, {
+      prefix: '/api/v1/publishing',
+      ...moduleCtx,
+    });
 
     protectedApp.all('/api/*', async (_request, reply) => {
       return reply.code(404).send({ error: 'Not Found', code: 'NOT_FOUND' });
@@ -282,7 +312,7 @@ export async function buildServer(
     db.close();
   });
 
-  return { app, db, vaultService, config };
+  return { app, db, vaultService, updatesService, config };
 }
 
 const isEntrypoint =

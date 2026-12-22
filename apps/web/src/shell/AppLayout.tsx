@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { LogOut, Menu, PanelRight, Search } from 'lucide-react';
+import { ArrowUpCircle, LogOut, Menu, PanelRight, Search } from 'lucide-react';
+import { updatesApi } from '../api/client';
 import { MODULE_MANIFESTS } from '../modules/registry';
 import { useAuth } from './AuthGate';
 import { CommandPalette } from './CommandPalette';
@@ -22,6 +23,7 @@ export function AppLayout({
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
+  const [availableUpdateVersion, setAvailableUpdateVersion] = useState<string | null>(null);
 
   const sidebarWidgets = MODULE_MANIFESTS.filter(
     (m) => Boolean(m.sidebarWidget) && !(currentRoute === '/copilot' && m.id === 'copilot'),
@@ -42,6 +44,41 @@ export function AppLayout({
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('adstratica:toggle-copilot-sidebar', onToggleCopilot);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const refreshBadge = () => {
+      updatesApi
+        .status()
+        .then((res) => {
+          if (!active) return;
+          if (res && res.updateAvailable === true && typeof res.latestVersion === 'string' && res.latestVersion) {
+            setAvailableUpdateVersion(res.latestVersion);
+          } else {
+            setAvailableUpdateVersion(null);
+          }
+        })
+        .catch(() => {
+          // Silently ignore update status check failures in header badge
+        });
+    };
+    refreshBadge();
+    const onStatusChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ updateAvailable?: boolean; latestVersion?: string | null }>).detail;
+      if (detail && typeof detail.updateAvailable === 'boolean') {
+        setAvailableUpdateVersion(
+          detail.updateAvailable && detail.latestVersion ? detail.latestVersion : null,
+        );
+      } else {
+        refreshBadge();
+      }
+    };
+    window.addEventListener('adstratica:updates-status-changed', onStatusChanged);
+    return () => {
+      active = false;
+      window.removeEventListener('adstratica:updates-status-changed', onStatusChanged);
     };
   }, []);
 
@@ -76,6 +113,31 @@ export function AppLayout({
           </div>
 
           <div className="flex items-center gap-2">
+            {availableUpdateVersion && (
+              <button
+                type="button"
+                data-testid="header-update-badge"
+                onClick={() => {
+                  onNavigate('/settings?tab=updates');
+                  window.dispatchEvent(
+                    new CustomEvent('adstratica:open-settings-tab', {
+                      detail: { tab: 'updates' },
+                    }),
+                  );
+                }}
+                title={`Update v${availableUpdateVersion} available`}
+                className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: 'var(--accent)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <ArrowUpCircle className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                <span>Update v{availableUpdateVersion}</span>
+              </button>
+            )}
+
             <button
               type="button"
               data-testid="command-palette-trigger"

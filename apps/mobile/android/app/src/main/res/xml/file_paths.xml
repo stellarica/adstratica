@@ -2,4 +2,6 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <external-path name="my_images" path="." />
     <cache-path name="my_cache_images" path="." />
+    <cache-path name="ota_apks" path="ota_apks/" />
+    <files-path name="ota_files" path="adstratica_ota/" />
 </paths>

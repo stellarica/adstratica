@@ -57,13 +57,15 @@ export interface CopilotProfileUpdateRequest {
   recapModel?: string;
 }
 
+export type CopilotAudioSource = 'client_stream' | 'pipewire_host' | 'file_upload';
+
 export interface CopilotSession {
   id: string;
   sessionId: string;
   profileId: string;
   title: string;
   language: CopilotLanguage;
-  audioSource: 'client_stream' | 'pipewire_host';
+  audioSource: CopilotAudioSource;
   vaultNotePath: string | null;
   notePath: string | null;
   targetNotePath: string | null;
@@ -77,11 +79,12 @@ export interface CopilotSessionCreateRequest {
   profileId?: string;
   title?: string;
   language?: CopilotLanguage;
-  audioSource?: 'client_stream' | 'pipewire_host';
+  audioSource?: CopilotAudioSource;
   notePath?: string;
   targetNotePath?: string;
   vaultNotePath?: string;
   layerId?: string;
+  contextFolder?: string;
   contextPaths?: string[];
   contextNoteIds?: string[];
   contextLayerIds?: string[];
@@ -160,6 +163,7 @@ export interface CopilotRecapResponse {
 }
 
 export interface CopilotContextCollectRequest {
+  contextFolder?: string;
   contextPaths?: string[];
   contextNotePaths?: string[];
   contextNoteIds?: string[];
@@ -233,6 +237,46 @@ export interface CopilotConfigUpdateRequest {
   agyBin?: string | null;
 }
 
+export type CopilotAudioUploadStage =
+  | 'decoding'
+  | 'transcribing'
+  | 'analyzing'
+  | 'recapping'
+  | 'done';
+
+export type CopilotAudioJobStatus = 'running' | 'done' | 'cancelled' | 'failed';
+
+export interface CopilotAudioJobProgress {
+  jobId: string;
+  sessionId: string;
+  stage: CopilotAudioUploadStage;
+  status: CopilotAudioJobStatus;
+  percent: number;
+  chunkIndex: number;
+  totalChunks: number;
+  filename?: string;
+  durationSec?: number;
+  message?: string;
+  error?: string;
+}
+
+export interface CopilotAudioUploadResponse {
+  jobId: string;
+  sessionId: string;
+  status: CopilotAudioJobStatus;
+  filename: string;
+  durationSec: number;
+  codecName: string;
+  formatName: string;
+}
+
+export interface CopilotAudioCancelResponse {
+  jobId: string;
+  sessionId: string;
+  status: CopilotAudioJobStatus;
+  cancelled: boolean;
+}
+
 export type CopilotStreamEventType =
   | 'transcript'
   | 'notes'
@@ -240,6 +284,7 @@ export type CopilotStreamEventType =
   | 'entities'
   | 'ask'
   | 'recap'
+  | 'progress'
   | 'status'
   | 'error';
 

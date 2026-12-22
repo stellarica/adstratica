@@ -1,3 +1,24 @@
+export type CalendarMindspaceSourceKind =
+  | 'mihogar_activity'
+  | 'mihogar_task'
+  | 'mihogar_chore'
+  | 'mihogar_day_off'
+  | 'finance_deadline';
+
+export type MindspaceCalendarLinkRole = 'card' | 'reference';
+
+export interface LinkedMindspaceRefDto {
+  linkId: string;
+  linkRole: MindspaceCalendarLinkRole;
+  layerId: string;
+  layerName: string;
+  nodeId: string | null;
+  nodeLabel: string;
+  noteRelPath: string | null;
+  x: number | null;
+  y: number | null;
+}
+
 export interface FinanceDeadlineOverlayDto {
   id: string;
   title: string;
@@ -6,6 +27,7 @@ export interface FinanceDeadlineOverlayDto {
   dueDateIso: string;
   isPaid: boolean;
   accountId: string;
+  linkedMindspaceRefs?: LinkedMindspaceRefDto[];
 }
 
 export interface DidFrontOverlayDto {
@@ -29,6 +51,7 @@ export interface CalendarOverlaysResponse {
 export type UnifiedCalendarEventSource =
   | 'mihogar_activity'
   | 'mihogar_dayoff'
+  | 'mihogar_day_off'
   | 'mihogar_task'
   | 'mihogar_chore'
   | 'finance_deadline'
@@ -37,14 +60,20 @@ export type UnifiedCalendarEventSource =
 export interface UnifiedCalendarEventDto {
   id: string;
   source: UnifiedCalendarEventSource;
+  sourceKind?: CalendarMindspaceSourceKind;
+  sourceId?: string;
+  homeId?: string | null;
   title: string;
   startDateIso: string;
   endDateIso?: string;
   startTimeText?: string;
   endTimeText?: string;
   isAllDay: boolean;
+  completed?: boolean;
+  canComplete?: boolean;
   colorHex?: string;
   metadata?: Record<string, unknown>;
+  linkedMindspaceRefs?: LinkedMindspaceRefDto[];
 }
 
 export interface ScheduleBlockSlot {

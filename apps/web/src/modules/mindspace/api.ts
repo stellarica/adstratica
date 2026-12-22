@@ -1,13 +1,24 @@
 import type {
+  CalendarMindspaceSourceKind,
   CodeExecRequest,
   CodeExecResult,
   FloatingZNote,
   FloatingZNoteCreateRequest,
   FloatingZNoteUpdateRequest,
+  HydratedCalendarEventCard,
   LatexCompileRequest,
   LatexCompileResponse,
+  ManimJob,
+  ManimRenderRequest,
+  ManimRenderResponse,
+  ManimStatusResponse,
+  MindspaceCalendarLinkCreateRequest,
+  MindspaceCalendarLinkDto,
+  MindspaceCalendarNodeUpdateRequest,
+  MindspaceCreateDiagramNodeRequest,
   MindspaceCrossLayerLink,
   MindspaceCrossLayerLinkCreateRequest,
+  MindspaceDiagramNodeResponse,
   MindspaceEdge,
   MindspaceEdgeCreateRequest,
   MindspaceGhostPreview,
@@ -18,12 +29,15 @@ import type {
   MindspaceNode,
   MindspaceNodeCreateRequest,
   MindspaceNodeUpdateRequest,
+  MindspacePlaceCalendarNodeRequest,
+  MindspacePlaceCalendarNodeResponse,
+  MindspaceUpdateDiagramNodeRequest,
   MindspaceVaultNoteCreateRequest,
   PdfExportRequest,
   VectorStroke,
   VectorStrokeCreateRequest,
 } from '@adstratica/shared';
-import { ApiClientError, apiFetch } from '../../api/client';
+import { ApiClientError, apiFetch, subscribeSse } from '../../api/client';
 import { clearAuthToken, getAuthToken, getServerOrigin } from '../../api/tokenStorage';
 
 function sha256PureJs(input: string): string {
@@ -252,6 +266,88 @@ export const mindspaceApi = {
       body: JSON.stringify(payload),
     }),
 
+  createDiagramNode: (layerId: string, payload: MindspaceCreateDiagramNodeRequest = {}) =>
+    apiFetch<MindspaceDiagramNodeResponse>(
+      `/api/v1/mindspace/layers/${encodeURIComponent(layerId)}/diagrams`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  updateDiagramNode: (nodeId: string, payload: MindspaceUpdateDiagramNodeRequest) =>
+    apiFetch<MindspaceDiagramNodeResponse>(
+      `/api/v1/mindspace/diagrams/${encodeURIComponent(nodeId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  placeCalendarNode: (layerId: string, payload: MindspacePlaceCalendarNodeRequest) =>
+    apiFetch<MindspacePlaceCalendarNodeResponse>(
+      `/api/v1/mindspace/layers/${encodeURIComponent(layerId)}/calendar-nodes`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  updateCalendarNode: (nodeId: string, patch: MindspaceCalendarNodeUpdateRequest) =>
+    apiFetch<{ node: MindspaceNode; calendarEvent: HydratedCalendarEventCard }>(
+      `/api/v1/mindspace/calendar-nodes/${encodeURIComponent(nodeId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    ),
+
+  listCalendarLinks: (filter?: {
+    layerId?: string;
+    nodeId?: string;
+    sourceKind?: CalendarMindspaceSourceKind;
+    sourceId?: string;
+  }) => {
+    const params = new URLSearchParams();
+    if (filter?.layerId) params.set('layerId', filter.layerId);
+    if (filter?.nodeId) params.set('nodeId', filter.nodeId);
+    if (filter?.sourceKind) params.set('sourceKind', filter.sourceKind);
+    if (filter?.sourceId) params.set('sourceId', filter.sourceId);
+    const qs = params.toString();
+    return apiFetch<{ links: MindspaceCalendarLinkDto[]; calendarLinks: MindspaceCalendarLinkDto[] }>(
+      `/api/v1/mindspace/calendar-links${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  createCalendarLink: (payload: MindspaceCalendarLinkCreateRequest) =>
+    apiFetch<{ link: MindspaceCalendarLinkDto; id: string }>('/api/v1/mindspace/calendar-links', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteCalendarLink: (linkId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/v1/mindspace/calendar-links/${encodeURIComponent(linkId)}`, {
+      method: 'DELETE',
+    }),
+
+  unlinkCalendarEvent: (params: {
+    sourceKind: CalendarMindspaceSourceKind;
+    sourceId: string;
+    nodeId?: string;
+    layerId?: string;
+  }) => {
+    const qs = new URLSearchParams({
+      sourceKind: params.sourceKind,
+      sourceId: params.sourceId,
+      ...(params.nodeId ? { nodeId: params.nodeId } : {}),
+      ...(params.layerId ? { layerId: params.layerId } : {}),
+    });
+    return apiFetch<{ ok: boolean; deleted: number }>(
+      `/api/v1/mindspace/calendar-links?${qs.toString()}`,
+      { method: 'DELETE' },
+    );
+  },
+
   compileLatex: async (payload: LatexCompileRequest): Promise<LatexCompileResponse> => {
     const origin = getServerOrigin();
     const token = getAuthToken();
@@ -275,6 +371,63 @@ export const mindspaceApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  getManimStatus: () => apiFetch<ManimStatusResponse>('/api/v1/mindspace/manim/status'),
+
+  renderManim: (payload: ManimRenderRequest) =>
+    apiFetch<ManimRenderResponse>('/api/v1/mindspace/manim/render', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getManimJob: (jobId: string) =>
+    apiFetch<{ job: ManimJob }>(`/api/v1/mindspace/manim/jobs/${encodeURIComponent(jobId)}`),
+
+  cancelManimJob: (jobId: string) =>
+    apiFetch<{ ok: boolean; job: ManimJob }>(
+      `/api/v1/mindspace/manim/jobs/${encodeURIComponent(jobId)}/cancel`,
+      { method: 'POST' },
+    ),
+
+  subscribeManimJobEvents: (
+    jobId: string,
+    handlers: {
+      onEvent: (event: { event: string; data: string }) => void;
+      onError?: (err: Error) => void;
+    },
+  ) => subscribeSse(`/api/v1/mindspace/manim/jobs/${encodeURIComponent(jobId)}/events`, handlers),
+
+  fetchManimMediaBlob: async (
+    cacheKey: string,
+    variant: 'media' | 'poster' = 'media',
+  ): Promise<Blob> => {
+    const origin = getServerOrigin();
+    const token = getAuthToken();
+    const headers = new Headers();
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    const qs = variant === 'poster' ? '?variant=poster' : '';
+    const response = await fetch(
+      `${origin}/api/v1/mindspace/manim/media/${encodeURIComponent(cacheKey)}${qs}`,
+      { method: 'GET', headers },
+    );
+    if (response.status === 401) {
+      clearAuthToken();
+      throw new ApiClientError(401, 'Authentication required', 'UNAUTHORIZED');
+    }
+    if (!response.ok) {
+      let errMsg = `Failed to load Manim media (${response.status})`;
+      let errCode: string | undefined;
+      try {
+        const parsed = (await response.json()) as { error?: string; code?: string };
+        if (parsed.error) errMsg = parsed.error;
+        errCode = parsed.code;
+      } catch {
+        // ignore parse failure
+      }
+      throw new ApiClientError(response.status, errMsg, errCode);
+    }
+    return response.blob();
+  },
 
   exportPdf: async (payload: PdfExportRequest): Promise<Blob> => {
     const origin = getServerOrigin();

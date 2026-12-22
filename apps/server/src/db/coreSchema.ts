@@ -104,6 +104,19 @@ export function initCoreSchema(db: DatabaseSync): void {
       updated_at_ms INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS vault_diagrams (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      rel_path TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL DEFAULT 'Untitled Diagram',
+      doc_json TEXT NOT NULL DEFAULT '{}',
+      raw_json TEXT NOT NULL DEFAULT '{}',
+      content_hash TEXT NOT NULL,
+      disk_mtime_ms INTEGER NOT NULL DEFAULT 0,
+      is_deleted INTEGER NOT NULL DEFAULT 0,
+      created_at_ms INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS vault_links (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       source_path TEXT NOT NULL,

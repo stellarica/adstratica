@@ -15,7 +15,15 @@ export interface ModuleSettingsPanel {
 }
 
 export interface ModuleManifest {
-  id: 'mihogar' | 'calendar' | 'did' | 'finance' | 'mindspace' | 'copilot';
+  id:
+    | 'mihogar'
+    | 'calendar'
+    | 'did'
+    | 'finance'
+    | 'mindspace'
+    | 'copilot'
+    | 'relationships'
+    | 'discord';
   label: string;
   icon: ComponentType<{ className?: string }>;
   route: string;

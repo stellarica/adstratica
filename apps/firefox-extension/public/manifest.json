@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "Adstratica Discord Bridge (Discrub-Style)",
+  "version": "0.1.0",
+  "description": "Zero-server client-side Discord DM, Group DM, Server & Data Package scanner for Adstratica Copilot.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "adstratica-discord-bridge@stellarica.local",
+      "strict_min_version": "121.0",
+      "update_url": "https://adstratica.stellarica.local/api/v1/updates/feeds/firefox/updates.json"
+    }
+  },
+  "permissions": [
+    "storage",
+    "activeTab",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://discord.com/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_title": "Adstratica Discord Bridge",
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "scripts": ["background.js"],
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://discord.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

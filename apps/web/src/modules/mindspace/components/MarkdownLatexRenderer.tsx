@@ -3,9 +3,21 @@ import DOMPurify from 'dompurify';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { marked } from 'marked';
-import type { CodeExecResult, LatexCompileResponse } from '@adstratica/shared';
+import {
+  ADSTRATICA_DIAGRAM_FENCE,
+  createEmptyDiagramDoc,
+  parseDiagramJson,
+  replaceDiagramFencedBlock,
+  type AdstraticaDiagramDoc,
+  type CodeExecResult,
+  type DiagramValidationResult,
+  type LatexCompileResponse,
+} from '@adstratica/shared';
+import { DiagramEditor } from '../../diagrams/DiagramEditor';
+import { DiagramRenderer } from '../../diagrams/DiagramRenderer';
 import { mindspaceApi } from '../api';
 import { CodeBlockCard } from './CodeBlockCard';
+import { ManimBlockPlayer } from './ManimBlockPlayer';
 
 const EXECUTABLE_LANGUAGES = new Set([
   'python',
@@ -147,29 +159,133 @@ function TexLiveBlock({
 type Segment =
   | { kind: 'markdown'; text: string }
   | { kind: 'code'; blockId: string; language: string; code: string }
-  | { kind: 'texlive'; code: string };
+  | { kind: 'texlive'; code: string }
+  | { kind: 'manim'; manimBlockIndex: number; blockId: string; code: string }
+  | {
+      kind: 'diagram';
+      diagramBlockIndex: number;
+      rawJson: string;
+      parsed: DiagramValidationResult;
+    };
+
+function replaceManimFencedBlock(
+  markdown: string,
+  targetManimIndex: number,
+  nextCode: string,
+): string {
+  const lines = markdown.split(/(\r?\n)/);
+  let offset = 0;
+  let inFence = false;
+  let activeFenceChar = '';
+  let activeFenceLen = 0;
+  let activeLang = '';
+  let contentStartOffset = 0;
+  let manimIdx = 0;
+
+  for (let i = 0; i < lines.length; i += 2) {
+    const line = lines[i] ?? '';
+    const newline = lines[i + 1] ?? '';
+    const lineTotalLen = line.length + newline.length;
+
+    if (!inFence) {
+      const openMatch = /^([ \t]*)(`{3,}|~{3,})([ \t]*[a-zA-Z0-9_+-]*)[ \t]*$/.exec(line);
+      if (openMatch) {
+        inFence = true;
+        activeFenceChar = openMatch[2]![0]!;
+        activeFenceLen = openMatch[2]!.length;
+        activeLang = (openMatch[3] ?? '').trim().toLowerCase() || 'text';
+        contentStartOffset = offset + lineTotalLen;
+      }
+    } else {
+      const closeRe = new RegExp(`^[ \\t]*\\${activeFenceChar}{${activeFenceLen},}[ \\t]*$`);
+      if (closeRe.test(line)) {
+        if (activeLang === 'manim') {
+          if (manimIdx === targetManimIndex) {
+            const normalized = nextCode.endsWith('\n') ? nextCode : `${nextCode}\n`;
+            return markdown.slice(0, contentStartOffset) + normalized + markdown.slice(offset);
+          }
+          manimIdx += 1;
+        }
+        inFence = false;
+        activeFenceChar = '';
+        activeFenceLen = 0;
+        activeLang = '';
+      }
+    }
+
+    offset += lineTotalLen;
+  }
+
+  return markdown;
+}
 
 function splitMarkdownSegments(markdown: string, scopeId: string): Segment[] {
   const segments: Segment[] = [];
-  const fenceRe = /```([a-zA-Z0-9_+-]*)[ \t]*\r?\n([\s\S]*?)```/g;
+  const lines = markdown.split(/(\r?\n)/);
+  let offset = 0;
   let lastIdx = 0;
   let blockIndex = 0;
-  let match: RegExpExecArray | null;
+  let diagramBlockIndex = 0;
+  let manimBlockIndex = 0;
 
-  while ((match = fenceRe.exec(markdown)) !== null) {
-    if (match.index > lastIdx) {
-      segments.push({ kind: 'markdown', text: markdown.slice(lastIdx, match.index) });
-    }
-    const lang = (match[1] ?? '').trim().toLowerCase() || 'text';
-    const code = (match[2] ?? '').replace(/\n$/, '');
-    if (lang === 'latex-live' || lang === 'tex') {
-      segments.push({ kind: 'texlive', code });
+  let inFence = false;
+  let activeFenceChar = '';
+  let activeFenceLen = 0;
+  let activeLang = '';
+  let blockStartOffset = 0;
+  let contentStartOffset = 0;
+
+  for (let i = 0; i < lines.length; i += 2) {
+    const line = lines[i] ?? '';
+    const newline = lines[i + 1] ?? '';
+    const lineTotalLen = line.length + newline.length;
+
+    if (!inFence) {
+      const openMatch = /^([ \t]*)(`{3,}|~{3,})([ \t]*[a-zA-Z0-9_+-]*)[ \t]*$/.exec(line);
+      if (openMatch) {
+        inFence = true;
+        activeFenceChar = openMatch[2]![0]!;
+        activeFenceLen = openMatch[2]!.length;
+        activeLang = (openMatch[3] ?? '').trim().toLowerCase() || 'text';
+        blockStartOffset = offset;
+        contentStartOffset = offset + lineTotalLen;
+      }
     } else {
-      const blockId = `${scopeId}_${blockIndex}_${stableHash32(code)}`;
-      segments.push({ kind: 'code', blockId, language: lang, code });
+      const closeRe = new RegExp(`^[ \\t]*\\${activeFenceChar}{${activeFenceLen},}[ \\t]*$`);
+      if (closeRe.test(line)) {
+        const blockEndOffset = offset + line.length;
+        if (blockStartOffset > lastIdx) {
+          segments.push({ kind: 'markdown', text: markdown.slice(lastIdx, blockStartOffset) });
+        }
+        const code = markdown.slice(contentStartOffset, offset).replace(/\r?\n$/, '');
+        if (activeLang === 'latex-live' || activeLang === 'tex') {
+          segments.push({ kind: 'texlive', code });
+        } else if (activeLang === 'manim') {
+          const blockId = `${scopeId}_manim_${manimBlockIndex}_${stableHash32(code)}`;
+          segments.push({ kind: 'manim', manimBlockIndex, blockId, code });
+          manimBlockIndex += 1;
+        } else if (activeLang === ADSTRATICA_DIAGRAM_FENCE) {
+          segments.push({
+            kind: 'diagram',
+            diagramBlockIndex,
+            rawJson: code,
+            parsed: parseDiagramJson(code),
+          });
+          diagramBlockIndex += 1;
+        } else {
+          const blockId = `${scopeId}_${blockIndex}_${stableHash32(code)}`;
+          segments.push({ kind: 'code', blockId, language: activeLang, code });
+        }
+        blockIndex += 1;
+        lastIdx = blockEndOffset;
+        inFence = false;
+        activeFenceChar = '';
+        activeFenceLen = 0;
+        activeLang = '';
+      }
     }
-    blockIndex += 1;
-    lastIdx = fenceRe.lastIndex;
+
+    offset += lineTotalLen;
   }
 
   if (lastIdx < markdown.length) {
@@ -297,6 +413,7 @@ export interface MarkdownLatexRendererProps {
   runningBlockId?: string | null;
   onRequestRunCode?: (blockId: string, language: string, code: string) => void;
   onOpenWikilink?: (target: string) => void;
+  onUpdateMarkdown?: (nextMarkdown: string) => Promise<void> | void;
 }
 
 export function MarkdownLatexRenderer({
@@ -307,8 +424,13 @@ export function MarkdownLatexRenderer({
   runningBlockId = null,
   onRequestRunCode,
   onOpenWikilink,
+  onUpdateMarkdown,
 }: MarkdownLatexRendererProps) {
   const segments = useMemo(() => splitMarkdownSegments(markdown, scopeId), [markdown, scopeId]);
+  const [editingDiagramBlock, setEditingDiagramBlock] = useState<{
+    diagramBlockIndex: number;
+    doc: AdstraticaDiagramDoc;
+  } | null>(null);
 
   const handleContainerClick = (e: MouseEvent<HTMLDivElement>) => {
     const targetEl = (e.target as HTMLElement | null)?.closest('[data-wikilink]') as
@@ -331,6 +453,88 @@ export function MarkdownLatexRenderer({
       {segments.map((seg, idx) => {
         if (seg.kind === 'texlive') {
           return <TexLiveBlock key={`tex_${idx}`} body={seg.code} />;
+        }
+        if (seg.kind === 'manim') {
+          return (
+            <ManimBlockPlayer
+              key={seg.blockId}
+              blockId={seg.blockId}
+              code={seg.code}
+              onSaveCode={
+                onUpdateMarkdown
+                  ? async (nextCode) => {
+                      const nextMd = replaceManimFencedBlock(
+                        markdown,
+                        seg.manimBlockIndex,
+                        nextCode,
+                      );
+                      await onUpdateMarkdown(nextMd);
+                    }
+                  : undefined
+              }
+            />
+          );
+        }
+        if (seg.kind === 'diagram') {
+          if (seg.parsed.ok) {
+            const parsedDoc = seg.parsed.doc;
+            return (
+              <div key={`diag_${seg.diagramBlockIndex}`} className="my-2">
+                <DiagramRenderer
+                  doc={parsedDoc}
+                  zoomable
+                  showHeader
+                  maxHeight={420}
+                  minHeight={180}
+                  testId={`markdown-diagram-${seg.diagramBlockIndex}`}
+                  editTestId={`markdown-edit-diagram-${seg.diagramBlockIndex}`}
+                  onEdit={
+                    onUpdateMarkdown
+                      ? () =>
+                          setEditingDiagramBlock({
+                            diagramBlockIndex: seg.diagramBlockIndex,
+                            doc: parsedDoc,
+                          })
+                      : undefined
+                  }
+                />
+              </div>
+            );
+          }
+          return (
+            <div
+              key={`diag_err_${seg.diagramBlockIndex}`}
+              role="alert"
+              className="my-2 rounded-lg border p-3 text-xs space-y-2"
+              style={{
+                borderColor: 'var(--danger)',
+                backgroundColor: 'var(--bg-elevated)',
+                color: 'var(--danger)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold">
+                  Invalid adstratica-diagram JSON: {seg.parsed.error}
+                </span>
+                {onUpdateMarkdown && (
+                  <button
+                    type="button"
+                    data-testid={`markdown-edit-diagram-${seg.diagramBlockIndex}`}
+                    onClick={() =>
+                      setEditingDiagramBlock({
+                        diagramBlockIndex: seg.diagramBlockIndex,
+                        doc: createEmptyDiagramDoc({ title: 'Recovered Diagram' }),
+                      })
+                    }
+                    className="rounded px-2 py-1 text-[11px] font-medium text-white"
+                    style={{ backgroundColor: 'var(--accent)' }}
+                  >
+                    Edit Diagram
+                  </button>
+                )}
+              </div>
+            </div>
+          );
         }
         if (seg.kind === 'code') {
           return (
@@ -355,6 +559,23 @@ export function MarkdownLatexRenderer({
           />
         );
       })}
+
+      {editingDiagramBlock && (
+        <DiagramEditor
+          isOpen
+          initialDoc={editingDiagramBlock.doc}
+          onSave={async (updatedDoc) => {
+            const nextMarkdown = replaceDiagramFencedBlock(
+              markdown,
+              editingDiagramBlock.diagramBlockIndex,
+              updatedDoc,
+            );
+            await onUpdateMarkdown?.(nextMarkdown);
+            setEditingDiagramBlock(null);
+          }}
+          onClose={() => setEditingDiagramBlock(null)}
+        />
+      )}
     </div>
   );
 }

@@ -10,6 +10,8 @@ export interface ServerConfig {
   vaultDir: string;
   ttrpgDir: string;
   webDistDir: string;
+  releasesDir: string;
+  serverVersion: string;
   sessionTtlMs: number;
   enableWatcher: boolean;
 }
@@ -23,6 +25,8 @@ export function resolveServerConfig(overrides?: Partial<ServerConfig>): ServerCo
   const dbPath = overrides?.dbPath ?? process.env.ADSTRATICA_DB_PATH ?? path.join(dataDir, 'adstratica.db');
   const vaultDir = overrides?.vaultDir ?? process.env.ADSTRATICA_VAULT_DIR ?? path.join(home, 'Adstratica', 'vault');
   const ttrpgDir = overrides?.ttrpgDir ?? process.env.ADSTRATICA_TTRPG_DIR ?? path.join(home, 'TTRPG');
+  const releasesDir =
+    overrides?.releasesDir ?? process.env.ADSTRATICA_RELEASES_DIR ?? path.join(dataDir, 'releases');
 
   return {
     port: overrides?.port ?? Number(process.env.PORT ?? 3000),
@@ -32,6 +36,8 @@ export function resolveServerConfig(overrides?: Partial<ServerConfig>): ServerCo
     vaultDir,
     ttrpgDir,
     webDistDir: overrides?.webDistDir ?? process.env.ADSTRATICA_WEB_DIST ?? DEFAULT_WEB_DIST,
+    releasesDir,
+    serverVersion: overrides?.serverVersion ?? process.env.ADSTRATICA_VERSION ?? '0.1.0',
     sessionTtlMs: overrides?.sessionTtlMs ?? 30 * 24 * 60 * 60 * 1000,
     enableWatcher: overrides?.enableWatcher ?? true,
   };

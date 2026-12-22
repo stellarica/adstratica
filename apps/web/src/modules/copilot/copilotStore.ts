@@ -1,5 +1,10 @@
 import { useSyncExternalStore } from 'react';
 import type {
+  CopilotAudioJobProgress,
+  CopilotAudioJobStatus,
+  CopilotAudioSource,
+  CopilotAudioUploadResponse,
+  CopilotAudioUploadStage,
   CopilotCue,
   CopilotEntity,
   CopilotLanguage,
@@ -25,9 +30,10 @@ export interface CopilotStoreState {
   profiles: CopilotProfile[];
   selectedProfileId: string;
   language: CopilotLanguage;
-  audioSource: 'client_stream' | 'pipewire_host';
+  audioSource: CopilotAudioSource;
   targetNotePath: string;
   layerId: string;
+  contextFolder: string;
   contextPaths: string[];
   includeTtrpgContext: boolean;
   activeSession: CopilotSession | null;
@@ -41,6 +47,8 @@ export interface CopilotStoreState {
   micRms: number;
   transcriptExpanded: boolean;
   busyAction: string | null;
+  uploadingAudio: boolean;
+  uploadJob: CopilotAudioJobProgress | null;
 }
 
 const initialState: CopilotStoreState = {
@@ -53,6 +61,7 @@ const initialState: CopilotStoreState = {
   audioSource: 'client_stream',
   targetNotePath: '',
   layerId: '',
+  contextFolder: '',
   contextPaths: [],
   includeTtrpgContext: true,
   activeSession: null,
@@ -66,11 +75,14 @@ const initialState: CopilotStoreState = {
   micRms: 0,
   transcriptExpanded: true,
   busyAction: null,
+  uploadingAudio: false,
+  uploadJob: null,
 };
 
 let state: CopilotStoreState = { ...initialState };
 const listeners = new Set<() => void>();
 let activeSse: AbortController | null = null;
+let activeUploadAbort: AbortController | null = null;
 let activeMic: ClientAudioStreamer | null = null;
 let hydratingPromise: Promise<void> | null = null;
 
@@ -102,13 +114,54 @@ function attachSse(sessionId: string): void {
             activeSession: { ...state.activeSession, status },
           });
         }
+      } else if (event === 'progress') {
+        const stageRaw = String(parsed.stage ?? 'decoding');
+        const stage: CopilotAudioUploadStage =
+          stageRaw === 'decoding' ||
+          stageRaw === 'transcribing' ||
+          stageRaw === 'analyzing' ||
+          stageRaw === 'recapping' ||
+          stageRaw === 'done'
+            ? stageRaw
+            : 'decoding';
+        const statusRaw = String(parsed.status ?? (stage === 'done' ? 'done' : 'running'));
+        const status: CopilotAudioJobStatus =
+          statusRaw === 'running' ||
+          statusRaw === 'done' ||
+          statusRaw === 'cancelled' ||
+          statusRaw === 'failed'
+            ? statusRaw
+            : 'running';
+        setState({
+          uploadJob: {
+            jobId: String(parsed.jobId ?? state.uploadJob?.jobId ?? ''),
+            sessionId: String(parsed.sessionId ?? sessionId),
+            stage,
+            status,
+            percent: Math.max(0, Math.min(100, Number(parsed.percent ?? 0))),
+            chunkIndex: Math.max(0, Number(parsed.chunkIndex ?? 0)),
+            totalChunks: Math.max(0, Number(parsed.totalChunks ?? 0)),
+            filename:
+              parsed.filename !== undefined ? String(parsed.filename) : state.uploadJob?.filename,
+            durationSec:
+              parsed.durationSec !== undefined
+                ? Number(parsed.durationSec)
+                : state.uploadJob?.durationSec,
+            error: parsed.error !== undefined ? String(parsed.error) : state.uploadJob?.error,
+          },
+        });
       } else if (event === 'transcript') {
         const text = String(parsed.text ?? '').trim();
         if (text) {
+          const speaker = text.includes('[Party]')
+            ? 'Party'
+            : /^\[\d{2}:\d{2}:\d{2}\]/.test(text)
+              ? 'Audio'
+              : 'Me';
           const seg: CopilotTranscriptSegment = {
             id: `sse_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             sessionId,
-            speaker: text.includes('[Party]') ? 'Party' : 'Me',
+            speaker,
             text,
             language: state.language,
             timestampMs: Date.now(),
@@ -155,7 +208,12 @@ function attachSse(sessionId: string): void {
         }
       } else if (event === 'error') {
         const msg = String(parsed.message ?? parsed.error ?? 'Copilot stream error');
-        setState({ error: msg });
+        setState({
+          error: msg,
+          ...(state.uploadJob && state.uploadJob.status === 'running'
+            ? { uploadJob: { ...state.uploadJob, status: 'failed', error: msg } }
+            : {}),
+        });
       }
     },
     onError: () => {
@@ -221,6 +279,8 @@ export const copilotActions = {
   resetForTest(): void {
     activeSse?.abort();
     activeSse = null;
+    activeUploadAbort?.abort();
+    activeUploadAbort = null;
     activeMic?.stop();
     activeMic = null;
     hydratingPromise = null;
@@ -271,6 +331,7 @@ export const copilotActions = {
             entities: detail.entities ?? [],
             targetNotePath: detail.session.vaultNotePath ?? state.targetNotePath,
             layerId: detail.session.layerId ?? state.layerId,
+            uploadJob: detail.activeJob ?? state.uploadJob,
           });
           if (detail.session.status === 'active') {
             attachSse(detail.session.id);
@@ -315,6 +376,7 @@ export const copilotActions = {
         audioSource: state.audioSource,
         targetNotePath: state.targetNotePath.trim() || undefined,
         layerId: state.layerId.trim() || undefined,
+        contextFolder: state.contextFolder.trim() || undefined,
         contextPaths: state.contextPaths,
         includeTtrpgContext: state.includeTtrpgContext,
       });
@@ -531,6 +593,157 @@ export const copilotActions = {
       });
     } catch (err) {
       setState({ error: err instanceof Error ? err.message : 'Failed to create Mind Space node' });
+    }
+  },
+
+  async uploadAudioFile(
+    file: File,
+    opts?: { sessionId?: string },
+  ): Promise<CopilotAudioUploadResponse | null> {
+    if (activeUploadAbort) {
+      activeUploadAbort.abort();
+    }
+    const abort = new AbortController();
+    activeUploadAbort = abort;
+
+    const targetNote = state.targetNotePath.trim() || null;
+    const targetLayer = state.layerId.trim() || null;
+
+    setState({
+      busyAction: 'upload',
+      uploadingAudio: true,
+      error: null,
+      ...(opts?.sessionId
+        ? {}
+        : {
+            transcript: [],
+            notesMarkdown: '',
+            recapMarkdown: '',
+            cues: [],
+            entities: [],
+            askHistory: [],
+          }),
+      uploadJob: {
+        jobId: 'uploading',
+        sessionId: opts?.sessionId ?? '',
+        stage: 'decoding',
+        status: 'running',
+        percent: 0,
+        chunkIndex: 0,
+        totalChunks: 0,
+        filename: file.name,
+      },
+    });
+
+    try {
+      const res = await copilotApi.uploadAudioFile(
+        file,
+        {
+          sessionId: opts?.sessionId,
+          profileId: state.selectedProfileId,
+          language: state.language,
+          targetNotePath: targetNote ?? undefined,
+          layerId: targetLayer ?? undefined,
+          contextFolder: state.contextFolder.trim() || undefined,
+          contextPaths: state.contextPaths,
+          includeTtrpgContext: state.includeTtrpgContext,
+        },
+        abort.signal,
+      );
+
+      if (activeUploadAbort === abort) {
+        activeUploadAbort = null;
+      }
+
+      const nextSession: CopilotSession =
+        state.activeSession && state.activeSession.id === res.sessionId
+          ? state.activeSession
+          : {
+              id: res.sessionId,
+              sessionId: res.sessionId,
+              profileId: state.selectedProfileId,
+              title: file.name,
+              language: state.language,
+              audioSource: 'file_upload',
+              vaultNotePath: targetNote,
+              notePath: targetNote,
+              targetNotePath: targetNote,
+              layerId: targetLayer,
+              status: 'active',
+              startedAtMs: Date.now(),
+              stoppedAtMs: null,
+            };
+
+      setState({
+        activeSession: nextSession,
+        busyAction: null,
+        uploadingAudio: false,
+        uploadJob: {
+          jobId: res.jobId,
+          sessionId: res.sessionId,
+          stage: 'decoding',
+          status: res.status ?? 'running',
+          percent: 5,
+          chunkIndex: 0,
+          totalChunks: 0,
+          filename: res.filename || file.name,
+          durationSec: res.durationSec,
+        },
+      });
+
+      attachSse(res.sessionId);
+      return res;
+    } catch (err) {
+      if (activeUploadAbort === abort) {
+        activeUploadAbort = null;
+      }
+      if (abort.signal.aborted) {
+        setState({
+          busyAction: null,
+          uploadingAudio: false,
+          uploadJob: state.uploadJob
+            ? { ...state.uploadJob, status: 'cancelled' }
+            : null,
+        });
+        return null;
+      }
+      setState({
+        busyAction: null,
+        uploadingAudio: false,
+        uploadJob: null,
+        error: err instanceof Error ? err.message : 'Audio upload failed',
+      });
+      return null;
+    }
+  },
+
+  async cancelAudioUpload(): Promise<void> {
+    if (activeUploadAbort) {
+      activeUploadAbort.abort();
+      activeUploadAbort = null;
+    }
+    const job = state.uploadJob;
+    if (!job || !job.jobId || job.jobId === 'uploading' || !job.sessionId) {
+      setState({
+        uploadingAudio: false,
+        busyAction: null,
+        uploadJob: job ? { ...job, status: 'cancelled' } : null,
+      });
+      return;
+    }
+    try {
+      const res = await copilotApi.cancelAudioJob(job.sessionId, job.jobId);
+      setState({
+        uploadingAudio: false,
+        busyAction: null,
+        uploadJob: { ...job, status: res.status || 'cancelled' },
+      });
+    } catch (err) {
+      setState({
+        uploadingAudio: false,
+        busyAction: null,
+        error: err instanceof Error ? err.message : 'Failed to cancel audio job',
+      });
     }
   },
 };

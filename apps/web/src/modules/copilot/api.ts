@@ -1,6 +1,9 @@
 import type {
   CopilotAskRequest,
   CopilotAskResponse,
+  CopilotAudioCancelResponse,
+  CopilotAudioJobProgress,
+  CopilotAudioUploadResponse,
   CopilotConfigDto,
   CopilotConfigUpdateRequest,
   CopilotContextCollectRequest,
@@ -11,6 +14,7 @@ import type {
   CopilotEntity,
   CopilotEntityDedupeInput,
   CopilotEntityDedupeResponse,
+  CopilotLanguage,
   CopilotProfile,
   CopilotProfileCreateRequest,
   CopilotProfileUpdateRequest,
@@ -37,6 +41,20 @@ export interface CopilotSessionDetailResponse {
   recapMarkdown: string;
   cues: CopilotCue[];
   entities: CopilotEntity[];
+  activeJob?: CopilotAudioJobProgress | null;
+}
+
+export interface CopilotAnalyzeAudioOptions {
+  sessionId?: string;
+  profileId?: string;
+  language?: CopilotLanguage;
+  title?: string;
+  targetNotePath?: string;
+  layerId?: string;
+  contextFolder?: string;
+  contextPaths?: string[];
+  includeTtrpgContext?: boolean;
+  maxChunkSec?: number;
 }
 
 export const copilotApi = {
@@ -186,6 +204,72 @@ export const copilotApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  uploadAudioFile: async (
+    file: File,
+    options: CopilotAnalyzeAudioOptions = {},
+    signal?: AbortSignal,
+  ): Promise<CopilotAudioUploadResponse> => {
+    const form = new FormData();
+    if (options.profileId) form.append('profileId', options.profileId);
+    if (options.language) form.append('language', options.language);
+    if (options.title) form.append('title', options.title);
+    if (options.targetNotePath) form.append('targetNotePath', options.targetNotePath);
+    if (options.layerId) form.append('layerId', options.layerId);
+    if (options.contextFolder) form.append('contextFolder', options.contextFolder);
+    if (options.contextPaths && options.contextPaths.length > 0) {
+      form.append('contextPaths', JSON.stringify(options.contextPaths));
+    }
+    if (options.includeTtrpgContext !== undefined) {
+      form.append('includeTtrpgContext', String(options.includeTtrpgContext));
+    }
+    if (options.maxChunkSec !== undefined) {
+      form.append('maxChunkSec', String(options.maxChunkSec));
+    }
+    form.append('file', file, file.name);
+
+    const endpoint = options.sessionId
+      ? `/api/v1/copilot/sessions/${encodeURIComponent(options.sessionId)}/upload-audio`
+      : '/api/v1/copilot/analyze-audio';
+
+    const origin = getServerOrigin();
+    const token = getAuthToken();
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    const res = await fetch(`${origin}${endpoint}`, {
+      method: 'POST',
+      headers,
+      body: form,
+      signal,
+    });
+    if (!res.ok) {
+      let msg = `Audio upload failed (${res.status})`;
+      try {
+        const j = (await res.json()) as { error?: string };
+        if (j.error) msg = j.error;
+      } catch {
+        // ignore non-json body
+      }
+      throw new Error(msg);
+    }
+    return (await res.json()) as CopilotAudioUploadResponse;
+  },
+
+  getAudioJob: (sessionId: string, jobId: string) =>
+    apiFetch<CopilotAudioJobProgress>(
+      `/api/v1/copilot/sessions/${encodeURIComponent(sessionId)}/jobs/${encodeURIComponent(jobId)}`,
+    ),
+
+  cancelAudioJob: (sessionId: string, jobId: string) =>
+    apiFetch<CopilotAudioCancelResponse>(
+      `/api/v1/copilot/sessions/${encodeURIComponent(sessionId)}/jobs/${encodeURIComponent(jobId)}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+    ),
 
   openAudioWebSocket: (sessionId: string) =>
     connectWebSocket(`/api/v1/copilot/sessions/${encodeURIComponent(sessionId)}/audio`),

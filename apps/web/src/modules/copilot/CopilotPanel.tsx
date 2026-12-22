@@ -13,7 +13,7 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
-import type { CopilotLanguage } from '@adstratica/shared';
+import type { CopilotAudioSource, CopilotLanguage } from '@adstratica/shared';
 import { copilotActions, useCopilotStore } from './copilotStore';
 
 interface CopilotPanelProps {
@@ -171,7 +171,7 @@ export function CopilotPanel({
                 onChange={(e) =>
                   copilotActions.setField(
                     'audioSource',
-                    e.target.value as 'client_stream' | 'pipewire_host',
+                    e.target.value as CopilotAudioSource,
                   )
                 }
                 className="w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none"
@@ -183,6 +183,7 @@ export function CopilotPanel({
               >
                 <option value="client_stream">Client Mic Stream (WS/In-Memory)</option>
                 <option value="pipewire_host">Host PipeWire Dual-Stream</option>
+                <option value="file_upload">Audio File Upload (Batch)</option>
               </select>
             </label>
           </div>

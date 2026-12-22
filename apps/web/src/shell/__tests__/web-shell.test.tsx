@@ -471,4 +471,179 @@ describe('Adstratica Web Shell (M1)', () => {
     expect(window.location.hash).toBe('#/calendar?date=2026-12-01');
     secondRender.unmount();
   });
+
+  it('SettingsView Updates tab renders full-stack versions, channel selector, check/apply workflow, and AppLayout renders header update badge', async () => {
+    setAuthToken('ads_updates_ui_token_00000000000000000000000000000000');
+    let serverApplied = false;
+
+    const mockStatus = (updateAvailable: boolean) => ({
+      currentVersions: {
+        server: updateAvailable ? '0.1.0' : '0.2.0',
+        web: '0.1.0',
+        copilot: '0.1.0',
+        copilotReachable: true,
+        desktop: '0.1.0',
+        android: '0.1.0',
+        androidVersionCode: 1,
+        firefoxExtension: '0.1.0',
+      },
+      channel: 'stable',
+      upstreamUrl: 'local://releases',
+      publicKeyBase64: 'uabfPg/yk9tIuaQqsZT6l8oDs0T3I31N0hBzpqlu9vw=',
+      publicKeyFingerprint: '9f8e7d6c5b4a3210',
+      autoCheckEnabled: true,
+      lastCheckedAtMs: 1765800000000,
+      updateAvailable,
+      latestVersion: '0.2.0',
+      releaseNotes: '### v0.2.0\n- Signed full-stack OTA',
+      latestRelease: {
+        schemaVersion: 1,
+        version: '0.2.0',
+        channel: 'stable',
+        publishedAt: '2026-12-15T00:00:00Z',
+        releaseNotes: '### v0.2.0\n- Signed full-stack OTA',
+        minNativeAndroidVersionCode: 1,
+        nativeAndroidVersionCode: 2,
+        manifestSignature: 'valid_ed25519_sig_b64',
+        artifacts: {
+          server: {
+            target: 'server',
+            version: '0.2.0',
+            filename: 'adstratica-server-0.2.0.tar.gz',
+            url: '/api/v1/updates/artifacts/server/adstratica-server-0.2.0.tar.gz',
+            sha256: 'a'.repeat(64),
+            sizeBytes: 4096,
+            ed25519Signature: 'b'.repeat(88),
+          },
+        },
+      },
+      availableTargets: {
+        server: {
+          target: 'server',
+          currentVersion: updateAvailable ? '0.1.0' : '0.2.0',
+          latestVersion: '0.2.0',
+          updateAvailable,
+          artifact: {
+            target: 'server',
+            version: '0.2.0',
+            filename: 'adstratica-server-0.2.0.tar.gz',
+            url: '/api/v1/updates/artifacts/server/adstratica-server-0.2.0.tar.gz',
+            sha256: 'a'.repeat(64),
+            sizeBytes: 4096,
+            ed25519Signature: 'b'.repeat(88),
+          },
+        },
+      },
+      feedToken: 'ufeed_1800000000000.testmac',
+      feedTokenExpiresAtMs: 1800000000000,
+      feedUrls: {
+        tauri: 'http://127.0.0.1:3000/api/v1/updates/feeds/tauri/{{target}}/{{arch}}/{{current_version}}?token=ufeed',
+        tauriStatic: 'http://127.0.0.1:3000/api/v1/updates/feeds/tauri?token=ufeed',
+        android: 'http://127.0.0.1:3000/api/v1/updates/feeds/android?token=ufeed',
+        firefox: 'http://127.0.0.1:3000/api/v1/updates/feeds/firefox/updates.json?token=ufeed',
+      },
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth/status')) {
+        return jsonResponse({ initialized: true, totpEnabled: false });
+      }
+      if (url.endsWith('/api/v1/auth/me')) {
+        return jsonResponse({
+          id: 'u1',
+          username: 'prime',
+          displayName: 'Prime',
+          totpEnabled: false,
+          createdAtMs: Date.now(),
+          vaultDir: '/home/prime/Adstratica/vault',
+        });
+      }
+      if (url.endsWith('/api/v1/updates/status') || url.endsWith('/api/v1/updates/check')) {
+        return jsonResponse(mockStatus(!serverApplied));
+      }
+      if (url.includes('/api/v1/updates/history')) {
+        return jsonResponse({
+          history: [
+            {
+              id: 'upd_1',
+              action: serverApplied ? 'apply' : 'check',
+              target: 'server',
+              channel: 'stable',
+              fromVersion: '0.1.0',
+              toVersion: '0.2.0',
+              status: 'succeeded',
+              backupPath: serverApplied ? '/data/backups/pre-v0.2.0.db' : null,
+              artifactSha256: 'a'.repeat(64),
+              details: serverApplied ? 'Deployed v0.2.0 cleanly' : 'Verified signed release v0.2.0',
+              createdAtMs: 1765800000000,
+              completedAtMs: 1765800001000,
+            },
+          ],
+        });
+      }
+      if (url.endsWith('/api/v1/updates/server/apply')) {
+        serverApplied = true;
+        return jsonResponse({
+          ok: true,
+          status: 'succeeded',
+          fromVersion: '0.1.0',
+          toVersion: '0.2.0',
+          backupPath: '/data/backups/pre-v0.2.0.db',
+          rolledBack: false,
+          historyEntry: {
+            id: 'upd_2',
+            action: 'apply',
+            target: 'server',
+            channel: 'stable',
+            fromVersion: '0.1.0',
+            toVersion: '0.2.0',
+            status: 'succeeded',
+            backupPath: '/data/backups/pre-v0.2.0.db',
+            artifactSha256: 'a'.repeat(64),
+            details: 'Deployed v0.2.0 cleanly',
+            createdAtMs: 1765800002000,
+            completedAtMs: 1765800003000,
+          },
+        });
+      }
+      return jsonResponse({
+        layers: [],
+        nodes: [],
+        edges: [],
+        links: [],
+        drawings: [],
+        zNotes: [],
+        notes: [],
+        canvases: [],
+        sessions: [],
+        profiles: [],
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+
+    // Subtle header update badge appears and navigates to Settings -> Updates tab on click
+    const badge = await screen.findByTestId('header-update-badge');
+    expect(badge).toHaveTextContent('Update v0.2.0');
+    fireEvent.click(badge);
+
+    await screen.findByTestId('settings-updates-panel');
+    expect(screen.getByTestId('version-server')).toHaveTextContent('v0.1.0');
+    expect(screen.getByTestId('version-copilot')).toHaveTextContent('v0.1.0');
+    expect(screen.getByTestId('updates-release-notes')).toHaveTextContent('Signed full-stack OTA');
+
+    // Apply button stays disabled until explicit backup confirmation checkbox is ticked
+    const applyBtn = screen.getByTestId('updates-apply-server-btn');
+    expect(applyBtn).toBeDisabled();
+    fireEvent.click(screen.getByTestId('updates-confirm-backup-checkbox'));
+    expect(applyBtn).not.toBeDisabled();
+
+    fireEvent.click(applyBtn);
+    await waitFor(() => {
+      expect(screen.getByTestId('version-server')).toHaveTextContent('v0.2.0');
+    });
+    expect(screen.queryByTestId('header-update-badge')).not.toBeInTheDocument();
+  });
 });

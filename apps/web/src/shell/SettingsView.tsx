@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { FolderSync, Palette, Shield, Sliders } from 'lucide-react';
+import { FolderSync, Palette, RefreshCw, Shield, Sliders } from 'lucide-react';
 import type { TotpEnrollResponse, VaultSyncReport } from '@adstratica/shared';
 import { authApi, vaultApi } from '../api/client';
 import { getServerOrigin, setServerOrigin } from '../api/tokenStorage';
 import { MODULE_MANIFESTS } from '../modules/registry';
 import { useAuth } from './AuthGate';
 import { useTheme, type ThemeMode } from './Theme';
+import { UpdatesSettingsPanel } from './UpdatesSettingsPanel';
 
 export function SettingsView() {
   const { user, vaultDir, logout, refreshUser } = useAuth();
@@ -236,6 +237,19 @@ export function SettingsView() {
         >
           <Palette className="h-4 w-4" />
           Appearance
+        </button>
+        <button
+          type="button"
+          data-testid="settings-tab-updates"
+          onClick={() => setActiveTab('updates')}
+          className="inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium"
+          style={{
+            backgroundColor: activeTab === 'updates' ? 'var(--accent)' : 'var(--bg-surface)',
+            color: activeTab === 'updates' ? '#fff' : 'var(--text-primary)',
+          }}
+        >
+          <RefreshCw className="h-4 w-4" />
+          Updates
         </button>
         {moduleSettingsPanels.map((mod) => {
           const panel = mod.settingsPanel!;
@@ -605,6 +619,8 @@ export function SettingsView() {
           </div>
         </div>
       )}
+
+      {activeTab === 'updates' && <UpdatesSettingsPanel />}
 
       {moduleSettingsPanels.map((mod) => {
         const panel = mod.settingsPanel!;

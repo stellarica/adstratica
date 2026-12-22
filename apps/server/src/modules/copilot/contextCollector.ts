@@ -3,6 +3,7 @@ import type { CopilotContextCollectResponse } from '@adstratica/shared';
 import type { VaultService } from '../../vault/syncService.js';
 
 export interface CollectContextOptions {
+  contextFolder?: string;
   contextPaths?: string[];
   contextNotePaths?: string[];
   contextNoteIds?: string[];
@@ -37,6 +38,24 @@ export function collectCopilotContext(
 
   for (const p of [...(opts.contextPaths ?? []), ...(opts.contextNotePaths ?? [])]) {
     if (typeof p === 'string') appendNoteByPath(p);
+  }
+
+  const rawFolder = typeof opts.contextFolder === 'string' ? opts.contextFolder.trim() : '';
+  if (rawFolder && !rawFolder.startsWith('/') && !rawFolder.startsWith('\\') && !rawFolder.includes('..')) {
+    const cleanFolder = rawFolder.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (cleanFolder) {
+      const folderRows = db
+        .prepare(
+          `SELECT rel_path FROM vault_notes
+           WHERE is_deleted = 0
+             AND (rel_path LIKE ? OR rel_path = ?)
+           ORDER BY rel_path ASC`,
+        )
+        .all(`${cleanFolder}/%`, `${cleanFolder}.md`) as unknown as Array<{ rel_path: string }>;
+      for (const row of folderRows) {
+        appendNoteByPath(row.rel_path);
+      }
+    }
   }
 
   const nodeStmt = db.prepare(
@@ -86,6 +105,7 @@ export function collectCopilotContext(
   }
 
   const hasExplicitSelection =
+    Boolean(rawFolder) ||
     (opts.contextPaths?.length ?? 0) > 0 ||
     (opts.contextNotePaths?.length ?? 0) > 0 ||
     (opts.contextNoteIds?.length ?? 0) > 0 ||

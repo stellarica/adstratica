@@ -128,5 +128,25 @@ export function initMindspaceSchema(db: DatabaseSync): void {
       log TEXT NOT NULL,
       created_at_ms INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS mindspace_calendar_links (
+      id TEXT PRIMARY KEY,
+      source_kind TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      home_id TEXT,
+      layer_id TEXT NOT NULL REFERENCES mindspace_layers(id) ON DELETE CASCADE,
+      node_id TEXT,
+      note_rel_path TEXT,
+      link_role TEXT NOT NULL DEFAULT 'reference',
+      label TEXT,
+      created_at_ms INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_mindspace_cal_links_source
+      ON mindspace_calendar_links(source_kind, source_id);
+
+    CREATE INDEX IF NOT EXISTS idx_mindspace_cal_links_layer_node
+      ON mindspace_calendar_links(layer_id, node_id);
   `);
 }

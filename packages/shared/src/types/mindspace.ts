@@ -1,3 +1,9 @@
+import type {
+  CalendarMindspaceSourceKind,
+  MindspaceCalendarLinkRole,
+} from './calendar.js';
+import type { AdstraticaDiagramDoc } from './diagram.js';
+
 export type JsonCanvasNodeType = 'text' | 'file' | 'link' | 'group';
 export type JsonCanvasPresetColor = '1' | '2' | '3' | '4' | '5' | '6';
 
@@ -134,6 +140,9 @@ export interface MindspaceNode {
   showGhostPreview: boolean;
   ghostPreview: boolean;
   extra?: Record<string, unknown>;
+  diagramDoc?: AdstraticaDiagramDoc | null;
+  calendarEvent?: HydratedCalendarEventCard | null;
+  linkedCalendarEvents?: HydratedCalendarEventCard[];
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -381,6 +390,130 @@ export interface MindspaceLayerBundle {
   ghostPreviews: MindspaceGhostPreview[];
   drawings: VectorStroke[];
   notes: FloatingZNote[];
+  calendarLinks?: MindspaceCalendarLinkDto[];
+}
+
+export interface MindspaceCalendarRef {
+  sourceKind: CalendarMindspaceSourceKind;
+  sourceId: string;
+  homeId?: string | null;
+}
+
+export interface HydratedCalendarEventCard {
+  sourceKind: CalendarMindspaceSourceKind;
+  sourceId: string;
+  homeId: string | null;
+  title: string;
+  startDateIso: string;
+  endDateIso: string | null;
+  startTimeText: string | null;
+  endTimeText: string | null;
+  isAllDay: boolean;
+  location: string | null;
+  notes: string | null;
+  status: 'active' | 'completed' | 'archived';
+  isArchived: boolean;
+  canComplete: boolean;
+  completed: boolean;
+  syncState: string | null;
+  badgeLabel: string;
+  colorHex: string | null;
+  amountClp: number | null;
+  currency: string | null;
+  accountId: string | null;
+  priority: string | null;
+  scheduleMode: string | null;
+}
+
+export interface MindspaceCalendarLinkDto {
+  id: string;
+  sourceKind: CalendarMindspaceSourceKind;
+  sourceId: string;
+  homeId: string | null;
+  layerId: string;
+  nodeId: string | null;
+  noteRelPath: string | null;
+  linkRole: MindspaceCalendarLinkRole;
+  label: string | null;
+  calendarEvent?: HydratedCalendarEventCard | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface MindspaceCalendarEventCreateInput {
+  sourceKind: CalendarMindspaceSourceKind;
+  title: string;
+  homeId?: string;
+  startDateIso?: string;
+  endDateIso?: string;
+  dueDateIso?: string;
+  nextDueDateIso?: string;
+  startTimeText?: string;
+  endTimeText?: string;
+  dueTimeText?: string;
+  scheduledTimeText?: string;
+  isAllDay?: boolean;
+  isFullDay?: boolean;
+  activityType?: 'CLASS' | 'WORK' | 'EVENT' | string;
+  priority?: 'LOW' | 'NORMAL' | 'HIGH' | string;
+  scheduleMode?: 'EVERY_N_DAYS' | 'WEEKLY_DAYS' | 'ONCE' | string;
+  repeatEveryDays?: number;
+  daysOfWeekCsv?: string;
+  location?: string;
+  notes?: string;
+  amount?: number;
+  amountClp?: number;
+  currency?: string;
+  accountId?: string;
+}
+
+export interface MindspacePlaceCalendarNodeRequest {
+  sourceKind?: CalendarMindspaceSourceKind;
+  sourceId?: string | number;
+  homeId?: string | null;
+  createEvent?: MindspaceCalendarEventCreateInput;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  color?: string | null;
+  displayMode?: ObjectDisplayMode;
+  linkedNodeIds?: string[];
+}
+
+export interface MindspacePlaceCalendarNodeResponse {
+  id: string;
+  node: MindspaceNode;
+  calendarEvent: HydratedCalendarEventCard;
+  link: MindspaceCalendarLinkDto;
+  edges?: MindspaceEdge[];
+}
+
+export interface MindspaceCalendarLinkCreateRequest {
+  sourceKind: CalendarMindspaceSourceKind;
+  sourceId: string | number;
+  homeId?: string | null;
+  layerId?: string;
+  nodeId?: string | null;
+  noteRelPath?: string | null;
+  linkRole?: MindspaceCalendarLinkRole;
+  label?: string | null;
+}
+
+export interface MindspaceCalendarNodeUpdateRequest {
+  title?: string;
+  startDateIso?: string;
+  endDateIso?: string;
+  dueDateIso?: string;
+  nextDueDateIso?: string;
+  startTimeText?: string;
+  endTimeText?: string;
+  isAllDay?: boolean;
+  location?: string;
+  notes?: string;
+  completed?: boolean;
+  completedDateIso?: string;
+  accountId?: string;
 }
 
 export interface LatexCompileRequest {
@@ -437,4 +570,112 @@ export interface PdfExportRequest {
   showNotes?: boolean;
   globalNotesVisible?: boolean;
   title?: string;
+}
+
+export interface MindspaceCreateDiagramNodeRequest {
+  title?: string;
+  path?: string;
+  doc?: AdstraticaDiagramDoc;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  color?: string | null;
+  displayMode?: ObjectDisplayMode;
+}
+
+export interface MindspaceUpdateDiagramNodeRequest {
+  doc: AdstraticaDiagramDoc;
+  title?: string;
+  displayMode?: ObjectDisplayMode;
+}
+
+export interface MindspaceDiagramNodeResponse {
+  id: string;
+  node: MindspaceNode;
+  diagram: AdstraticaDiagramDoc;
+  relPath: string;
+}
+
+// ============================================================================
+// Sandboxed Manim Community Edition Rendering (Phase 5)
+// ============================================================================
+
+export type ManimQuality = 'ql' | 'qm' | 'qh';
+export type ManimOutputFormat = 'mp4' | 'gif';
+export type ManimJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface ManimDependencyStatus {
+  bwrap: boolean;
+  ffmpeg: boolean;
+  pdflatex: boolean;
+  dvisvgm: boolean;
+  cairo: boolean;
+  pango: boolean;
+  manim: boolean;
+}
+
+export interface ManimStatusResponse {
+  available: boolean;
+  manimVersion: string | null;
+  venvPath: string;
+  missingDeps: string[];
+  deps: ManimDependencyStatus;
+  maxConcurrentRenders: number;
+  activeRenders: number;
+  queuedRenders: number;
+  defaultTimeoutMs: number;
+}
+
+export interface ManimRenderRequest {
+  code: string;
+  sceneName?: string;
+  quality?: ManimQuality;
+  format?: ManimOutputFormat;
+  approved: boolean;
+  codeHash: string;
+  blockId?: string;
+  timeoutMs?: number;
+}
+
+export interface ManimArtifact {
+  cacheKey: string;
+  codeHash: string;
+  sceneName: string;
+  quality: ManimQuality;
+  format: ManimOutputFormat;
+  mimeType: string;
+  sizeBytes: number;
+  posterSizeBytes: number;
+  mediaUrl: string;
+  posterUrl: string;
+  createdAtMs: number;
+}
+
+export interface ManimJob {
+  jobId: string;
+  status: ManimJobStatus;
+  cacheKey: string;
+  sceneName: string;
+  quality: ManimQuality;
+  format: ManimOutputFormat;
+  progress: number;
+  stage: string;
+  logs: string[];
+  stderr: string;
+  artifact: ManimArtifact | null;
+  error: string | null;
+  errorCode: string | null;
+  createdAtMs: number;
+  startedAtMs: number | null;
+  completedAtMs: number | null;
+  durationMs: number | null;
+}
+
+export interface ManimRenderResponse {
+  cached: boolean;
+  jobId: string | null;
+  status: ManimJobStatus;
+  artifact?: ManimArtifact | null;
+  job?: ManimJob | null;
 }

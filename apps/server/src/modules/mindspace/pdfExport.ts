@@ -15,8 +15,15 @@ import type {
   PdfExportRequest,
   VectorStroke,
 } from '@adstratica/shared';
+import {
+  ADSTRATICA_DIAGRAM_FENCE,
+  parseDiagramJson,
+  renderDiagramToSvgString,
+} from '@adstratica/shared';
 import type { VaultService } from '../../vault/syncService.js';
+import { resolveServerConfig } from '../../config.js';
 import { compileLatex } from './latex.js';
+import { detectManimSceneName, resolveManimPosterSnapshot } from './manim.js';
 import { MindspaceError, type MindspaceService } from './service.js';
 
 const require = createRequire(import.meta.url);
@@ -439,27 +446,70 @@ const pdfMarked = new Marked({
   },
 });
 
+function renderManimSnapshotHtml(
+  dataDir: string,
+  opts: { code: string; cacheKey?: string | null; sceneName?: string | null },
+): string {
+  const trimmedCode = opts.code.replace(/\r?\n$/, '');
+  const snapshot =
+    resolveManimPosterSnapshot(dataDir, { cacheKey: opts.cacheKey, code: trimmedCode }) ??
+    (trimmedCode !== opts.code
+      ? resolveManimPosterSnapshot(dataDir, { cacheKey: null, code: opts.code })
+      : null);
+  const sceneLabel =
+    snapshot?.sceneName || opts.sceneName || detectManimSceneName(trimmedCode) || 'Manim Scene';
+
+  if (snapshot && /^[A-Za-z0-9+/=]+$/.test(snapshot.pngBase64)) {
+    return `<div class="manim-pdf-card">
+      <div class="manim-pdf-caption">Manim Animation Snapshot · ${escapeHtml(sceneLabel)} (${escapeHtml(snapshot.quality)}/${escapeHtml(snapshot.format)})</div>
+      <img src="data:image/png;base64,${snapshot.pngBase64}" alt="Manim snapshot: ${escapeHtml(sceneLabel)}" />
+    </div>`;
+  }
+
+  return `<div class="code-card"><div class="code-lang">manim · ${escapeHtml(sceneLabel)} (not yet rendered)</div><pre><code>${escapeHtml(trimmedCode)}</code></pre></div>`;
+}
+
 async function renderMarkdownSafeForPdf(
   db: DatabaseSync,
   markdown: string,
+  dataDir: string,
 ): Promise<string> {
   const placeholders: Array<{ token: string; html: string }> = [];
   let idx = 0;
   const makeToken = (prefix: string) => `XADS${prefix}${idx++}X${crypto.randomBytes(8).toString('hex')}X`;
 
   // 1. Extract fenced code blocks (NEVER execute code!)
-  let working = markdown.replace(/```([a-zA-Z0-9_+-]*)[ \t]*\r?\n([\s\S]*?)```/g, (_m, langRaw: string, codeRaw: string) => {
-    const lang = (langRaw || 'text').trim().toLowerCase();
-    const token = makeToken('CODE');
-    if (lang === 'latex-live' || lang === 'tex') {
-      // Placeholder resolved below using read-only TeX Live typesetting
-      placeholders.push({ token, html: `__LATEX_LIVE__:${codeRaw}` });
-    } else {
-      const codeHtml = `<div class="code-card"><div class="code-lang">${escapeHtml(lang)}</div><pre><code>${escapeHtml(codeRaw.replace(/\n$/, ''))}</code></pre></div>`;
-      placeholders.push({ token, html: codeHtml });
-    }
-    return `\n\n${token}\n\n`;
-  });
+  let working = markdown.replace(
+    /(`{3,})([a-zA-Z0-9_+-]*)[ \t]*\r?\n([\s\S]*?)\1/g,
+    (_m, _fence: string, langRaw: string, codeRaw: string) => {
+      const lang = (langRaw || 'text').trim().toLowerCase();
+      const token = makeToken('CODE');
+      if (lang === 'latex-live' || lang === 'tex') {
+        // Placeholder resolved below using read-only TeX Live typesetting
+        placeholders.push({ token, html: `__LATEX_LIVE__:${codeRaw}` });
+      } else if (lang === 'manim') {
+        // Never execute Manim during PDF export; embed cached poster PNG snapshot if available
+        placeholders.push({
+          token,
+          html: renderManimSnapshotHtml(dataDir, { code: codeRaw }),
+        });
+      } else if (lang === ADSTRATICA_DIAGRAM_FENCE) {
+        const parsed = parseDiagramJson(codeRaw);
+        if (parsed.ok) {
+          const svg = renderDiagramToSvgString(parsed.doc);
+          const diagHtml = `<div class="adstratica-diagram-pdf"><div class="adstratica-diagram-caption">${escapeHtml(parsed.doc.title)}</div>${svg}</div>`;
+          placeholders.push({ token, html: diagHtml });
+        } else {
+          const codeHtml = `<div class="code-card"><div class="code-lang">${escapeHtml(lang)}</div><pre><code>${escapeHtml(codeRaw.replace(/\n$/, ''))}</code></pre></div>`;
+          placeholders.push({ token, html: codeHtml });
+        }
+      } else {
+        const codeHtml = `<div class="code-card"><div class="code-lang">${escapeHtml(lang)}</div><pre><code>${escapeHtml(codeRaw.replace(/\n$/, ''))}</code></pre></div>`;
+        placeholders.push({ token, html: codeHtml });
+      }
+      return `\n\n${token}\n\n`;
+    },
+  );
 
   // Resolve any latex-live placeholders via cache or safe TeX Live SVG
   for (const item of placeholders) {
@@ -624,7 +674,68 @@ function renderLayerDiagramSvg(
       ) {
         return '';
       }
-      const title = (n.label || n.file || n.text.split('\n')[0] || n.id).replace(/^#+\s*/, '').slice(0, 38);
+      const cal = n.calendarEvent;
+      const diag = n.diagramDoc;
+      const title = (
+        cal?.title ||
+        diag?.title ||
+        n.label ||
+        n.file ||
+        n.text.split('\n')[0] ||
+        n.id
+      )
+        .replace(/^#+\s*/, '')
+        .slice(0, 38);
+      if (n.extra?.adstraticaKind === 'manim') {
+        const stroke = sanitizeCssColor(n.color, '#7c3aed');
+        const sceneMeta =
+          (typeof n.extra?.manimSceneName === 'string' && n.extra.manimSceneName) ||
+          detectManimSceneName(n.text) ||
+          'Manim Scene';
+        return `
+        <rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="8" fill="#f5f3ff" stroke="${escapeHtml(stroke)}" stroke-width="1.8" />
+        <text x="${n.x + 12}" y="${n.y + 18}" font-size="9" font-weight="700" fill="#6d28d9">[MANIM] ANIMATION</text>
+        <text x="${n.x + 12}" y="${n.y + 34}" font-size="12" font-weight="600" fill="#0f172a">${escapeHtml(title)}</text>
+        ${n.height >= 56 ? `<text x="${n.x + 12}" y="${n.y + 50}" font-size="10" fill="#475569">${escapeHtml(sceneMeta.slice(0, 38))}</text>` : ''}
+      `;
+      }
+      if (diag || n.extra?.adstraticaKind === 'diagram') {
+        const stroke = sanitizeCssColor(n.color, '#0891b2');
+        const meta = diag
+          ? `${diag.nodes.length} shapes · ${diag.connectors.length} connectors`
+          : 'IT Diagram';
+        return `
+        <rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="8" fill="#ecfeff" stroke="${escapeHtml(stroke)}" stroke-width="1.8" />
+        <text x="${n.x + 12}" y="${n.y + 18}" font-size="9" font-weight="700" fill="#0e7490">[DIAGRAM] IT ARCHITECTURE</text>
+        <text x="${n.x + 12}" y="${n.y + 34}" font-size="12" font-weight="600" fill="#0f172a">${escapeHtml(title)}</text>
+        ${n.height >= 56 ? `<text x="${n.x + 12}" y="${n.y + 50}" font-size="10" fill="#475569">${escapeHtml(meta)}</text>` : ''}
+      `;
+      }
+      if (cal) {
+        const stroke = cal.isArchived
+          ? '#94a3b8'
+          : sanitizeCssColor(cal.colorHex ?? n.color, '#4f46e5');
+        const fill = cal.isArchived ? '#f1f5f9' : '#eef2ff';
+        const dash = cal.isArchived ? ' stroke-dasharray="4 3"' : '';
+        const dateMeta = [
+          cal.startDateIso,
+          cal.isAllDay
+            ? 'All day'
+            : cal.startTimeText
+              ? `${cal.startTimeText}${cal.endTimeText ? `-${cal.endTimeText}` : ''}`
+              : '',
+          cal.completed ? 'DONE' : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+          .slice(0, 42);
+        return `
+        <rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="8" fill="${fill}" stroke="${escapeHtml(stroke)}" stroke-width="1.8"${dash} />
+        <text x="${n.x + 12}" y="${n.y + 18}" font-size="9" font-weight="700" fill="#4338ca">[CAL] ${escapeHtml(cal.badgeLabel.slice(0, 32))}</text>
+        <text x="${n.x + 12}" y="${n.y + 34}" font-size="12" font-weight="600" fill="#0f172a">${escapeHtml(title)}</text>
+        ${n.height >= 56 && dateMeta ? `<text x="${n.x + 12}" y="${n.y + 50}" font-size="10" fill="#475569">${escapeHtml(dateMeta)}</text>` : ''}
+      `;
+      }
       return `
         <rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" />
         <text x="${n.x + 12}" y="${n.y + 24}" font-size="12" font-weight="600" fill="#0f172a">${escapeHtml(title)}</text>
@@ -736,12 +847,14 @@ function runChromiumPrintToPdf(htmlPath: string, pdfPath: string, userDataDir: s
   });
 }
 
-export async function exportMindspacePdf(
+export async function buildMindspaceExportHtml(
   db: DatabaseSync,
   service: MindspaceService,
   vaultService: VaultService,
   req: PdfExportRequest,
-): Promise<Buffer> {
+  options?: { dataDir?: string },
+): Promise<string> {
+  const dataDir = options?.dataDir ?? resolveServerConfig().dataDir;
   const rawMode = req.mode ?? req.scope ?? 'layer';
   const mode = rawMode === 'multi_layer' ? 'multi-layer' : rawMode;
   const selectedIds = req.objectIds ?? req.nodeIds ?? [];
@@ -843,8 +956,9 @@ export async function exportMindspacePdf(
     const renderedExpansionNodeIds = new Set<string>();
 
     for (const node of nodes) {
+      const diagramDoc = service.resolveNodeDiagramDoc(node);
       let markdownText = node.text;
-      if (node.file) {
+      if (!diagramDoc && node.file) {
         try {
           const vaultNote = vaultService.getNote(node.file);
           if (vaultNote?.rawMarkdown && (!markdownText || node.displayMode === 'full-file')) {
@@ -855,7 +969,25 @@ export async function exportMindspacePdf(
         }
       }
 
-      const renderedBody = await renderMarkdownSafeForPdf(db, markdownText || node.label || node.url || node.file || '');
+      const isManimNode = node.extra?.adstraticaKind === 'manim';
+      const manimCacheKey =
+        typeof node.extra?.manimCacheKey === 'string' ? node.extra.manimCacheKey : null;
+      const manimSceneName =
+        typeof node.extra?.manimSceneName === 'string' ? node.extra.manimSceneName : null;
+
+      const renderedBody = diagramDoc
+        ? `<div class="adstratica-diagram-pdf">${renderDiagramToSvgString(diagramDoc)}</div>`
+        : isManimNode
+          ? renderManimSnapshotHtml(dataDir, {
+              code: markdownText || '',
+              cacheKey: manimCacheKey,
+              sceneName: manimSceneName,
+            })
+          : await renderMarkdownSafeForPdf(
+              db,
+              markdownText || node.label || node.url || node.file || '',
+              dataDir,
+            );
       const attachedNotes = visibleZNotes
         .filter((zn) => zn.targetId === node.id)
         .sort((a, b) => a.zIndex - b.zIndex);
@@ -872,18 +1004,118 @@ export async function exportMindspacePdf(
             .join('')}</div>`
         : '';
 
-      const sourceTitle = node.label || node.file || node.text.split('\n')[0]?.replace(/^#+\s*/, '') || node.id;
+      const cal = node.calendarEvent;
+      const sourceTitle =
+        cal?.title ||
+        diagramDoc?.title ||
+        node.label ||
+        node.file ||
+        node.text.split('\n')[0]?.replace(/^#+\s*/, '') ||
+        node.id;
 
-      nodeCardsHtml.push(`
-        <article class="node-card">
-          <div class="node-header">
-            <span class="node-title">${escapeHtml(sourceTitle)}</span>
-            <span class="node-badge">${escapeHtml(node.displayMode)} · ${escapeHtml(node.type)}</span>
-          </div>
-          <div class="node-body">${renderedBody}</div>
-          ${attachedNotesHtml}
-        </article>
-      `);
+      const linkedCalendarEventsHtml =
+        !cal && node.linkedCalendarEvents && node.linkedCalendarEvents.length > 0
+          ? `<div class="linked-cal-strip">
+               <div class="linked-cal-heading">Linked Calendar Events (${node.linkedCalendarEvents.length})</div>
+               ${node.linkedCalendarEvents
+                 .map((ev) => {
+                   const statusText = ev.isArchived
+                     ? 'Archived/Deleted'
+                     : ev.completed
+                       ? 'Completed'
+                       : 'Active';
+                   return `<div class="linked-cal-chip">
+                     <span class="linked-cal-badge">${escapeHtml(ev.badgeLabel)}</span>
+                     <span class="linked-cal-title${ev.completed ? ' is-done' : ''}">${escapeHtml(ev.title)}</span>
+                     <span class="linked-cal-date">${escapeHtml(ev.startDateIso)} · ${escapeHtml(statusText)}</span>
+                   </div>`;
+                 })
+                 .join('')}
+             </div>`
+          : '';
+
+      if (cal) {
+        const accentColor = cal.isArchived
+          ? '#94a3b8'
+          : sanitizeCssColor(cal.colorHex ?? node.color, '#4f46e5');
+        const dateRange = [
+          cal.startDateIso,
+          cal.endDateIso && cal.endDateIso !== cal.startDateIso ? `→ ${cal.endDateIso}` : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const timeRange = cal.isAllDay
+          ? 'All Day'
+          : cal.startTimeText
+            ? `${cal.startTimeText}${cal.endTimeText ? ` – ${cal.endTimeText}` : ''}`
+            : '';
+        const statusLabel = cal.isArchived
+          ? 'Archived / Deleted'
+          : cal.completed
+            ? 'Completed'
+            : 'Scheduled';
+        const metaItems: string[] = [];
+        if (dateRange || timeRange) {
+          metaItems.push(
+            `<div><strong>When:</strong> ${escapeHtml([dateRange, timeRange].filter(Boolean).join(' · '))}</div>`,
+          );
+        }
+        if (cal.location) {
+          metaItems.push(`<div><strong>Location:</strong> ${escapeHtml(cal.location)}</div>`);
+        }
+        if (cal.priority) {
+          metaItems.push(`<div><strong>Priority:</strong> ${escapeHtml(cal.priority)}</div>`);
+        }
+        if (cal.scheduleMode) {
+          metaItems.push(`<div><strong>Schedule:</strong> ${escapeHtml(cal.scheduleMode)}</div>`);
+        }
+        if (cal.amountClp !== undefined && cal.amountClp !== null) {
+          metaItems.push(
+            `<div><strong>Amount:</strong> $${escapeHtml(cal.amountClp.toLocaleString('es-CL'))} ${escapeHtml(cal.currency ?? 'CLP')}</div>`,
+          );
+        }
+        if (cal.notes) {
+          metaItems.push(`<div><strong>Notes:</strong> ${escapeHtml(cal.notes)}</div>`);
+        }
+
+        nodeCardsHtml.push(`
+          <article class="node-card calendar-event-card${cal.isArchived ? ' is-archived' : ''}" style="border-left: 4px solid ${escapeHtml(accentColor)}">
+            <div class="node-header">
+              <span class="node-title${cal.completed ? ' is-done' : ''}">${escapeHtml(cal.title)}</span>
+              <div class="cal-badges">
+                <span class="cal-source-badge${cal.isArchived ? ' is-archived' : ''}">${escapeHtml(cal.badgeLabel)}</span>
+                <span class="node-badge">${escapeHtml(statusLabel)}</span>
+              </div>
+            </div>
+            <div class="cal-meta-grid">${metaItems.join('')}</div>
+            ${attachedNotesHtml}
+          </article>
+        `);
+      } else if (diagramDoc) {
+        nodeCardsHtml.push(`
+          <article class="node-card diagram-node-card">
+            <div class="node-header">
+              <span class="node-title">${escapeHtml(diagramDoc.title)}</span>
+              <span class="node-badge">${escapeHtml(node.displayMode)} · diagram · ${diagramDoc.nodes.length} shapes</span>
+            </div>
+            <div class="node-body">${renderedBody}</div>
+            ${linkedCalendarEventsHtml}
+            ${attachedNotesHtml}
+          </article>
+        `);
+      } else {
+        nodeCardsHtml.push(`
+          <article class="node-card">
+            <div class="node-header">
+              <span class="node-title">${escapeHtml(sourceTitle)}</span>
+              <span class="node-badge">${escapeHtml(node.displayMode)} · ${escapeHtml(node.type)}</span>
+            </div>
+            <div class="node-body">${renderedBody}</div>
+            ${linkedCalendarEventsHtml}
+            ${attachedNotesHtml}
+          </article>
+        `);
+      }
 
       if (includeLinked) {
         const linkedCandidates: Array<{ targetNode: MindspaceNode; linkReason: string }> = [];
@@ -921,16 +1153,35 @@ export async function exportMindspacePdf(
           if (renderedExpansionNodeIds.has(cand.targetNode.id)) continue;
           renderedExpansionNodeIds.add(cand.targetNode.id);
 
-          let fullContent = cand.targetNode.text;
-          if (cand.targetNode.file) {
-            try {
-              const vNote = vaultService.getNote(cand.targetNode.file);
-              if (vNote?.rawMarkdown) fullContent = vNote.rawMarkdown;
-            } catch {
-              // ignore
+          const linkedDiagramDoc = service.resolveNodeDiagramDoc(cand.targetNode);
+          const linkedIsManim = cand.targetNode.extra?.adstraticaKind === 'manim';
+          let fullHtml: string;
+          if (linkedDiagramDoc) {
+            fullHtml = `<div class="adstratica-diagram-pdf">${renderDiagramToSvgString(linkedDiagramDoc)}</div>`;
+          } else if (linkedIsManim) {
+            fullHtml = renderManimSnapshotHtml(dataDir, {
+              code: cand.targetNode.text || '',
+              cacheKey:
+                typeof cand.targetNode.extra?.manimCacheKey === 'string'
+                  ? cand.targetNode.extra.manimCacheKey
+                  : null,
+              sceneName:
+                typeof cand.targetNode.extra?.manimSceneName === 'string'
+                  ? cand.targetNode.extra.manimSceneName
+                  : null,
+            });
+          } else {
+            let fullContent = cand.targetNode.text;
+            if (cand.targetNode.file) {
+              try {
+                const vNote = vaultService.getNote(cand.targetNode.file);
+                if (vNote?.rawMarkdown) fullContent = vNote.rawMarkdown;
+              } catch {
+                // ignore
+              }
             }
+            fullHtml = await renderMarkdownSafeForPdf(db, fullContent, dataDir);
           }
-          const fullHtml = await renderMarkdownSafeForPdf(db, fullContent);
           const targetLayer = service.getLayer(cand.targetNode.layerId);
           const targetNotesVisible =
             explicitGlobalNotesVisible ?? (targetLayer ? targetLayer.globalNotesVisible !== false : true);
@@ -1114,6 +1365,52 @@ export async function exportMindspacePdf(
     }
     .code-card pre { margin: 0; padding: 8px; overflow-x: auto; font-size: 11px; }
     .texlive-svg svg, .texlive-svg img { max-width: 100%; height: auto; display: block; }
+    .manim-pdf-card {
+      border: 1px solid #c4b5fd;
+      border-radius: 6px;
+      background: #ffffff;
+      padding: 8px;
+      margin: 6px 0;
+      overflow: hidden;
+    }
+    .manim-pdf-card img {
+      max-width: 100%;
+      max-height: 360px;
+      height: auto;
+      display: block;
+      border-radius: 4px;
+      background: #0f172a;
+    }
+    .manim-pdf-caption {
+      font-size: 10px;
+      font-weight: 700;
+      color: #6d28d9;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      margin-bottom: 6px;
+    }
+    .adstratica-diagram-pdf {
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      background: #ffffff;
+      padding: 8px;
+      margin: 6px 0;
+      overflow: hidden;
+    }
+    .adstratica-diagram-pdf svg {
+      width: 100%;
+      max-height: 420px;
+      height: auto;
+      display: block;
+    }
+    .adstratica-diagram-caption {
+      font-size: 10px;
+      font-weight: 700;
+      color: #475569;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      margin-bottom: 4px;
+    }
     .wikilink { color: #4f46e5; text-decoration: underline; }
     .linked-expansion {
       margin-top: 12px;
@@ -1143,6 +1440,55 @@ export async function exportMindspacePdf(
       font-size: 11px;
     }
     .znote-meta { font-size: 10px; font-weight: 600; color: #854d0e; margin-bottom: 2px; }
+    .calendar-event-card { background: #eef2ff; border-color: #c7d2fe; }
+    .calendar-event-card.is-archived { background: #f1f5f9; border-color: #cbd5e1; opacity: 0.88; }
+    .node-title.is-done, .linked-cal-title.is-done { text-decoration: line-through; color: #64748b; }
+    .cal-badges { display: flex; align-items: center; gap: 6px; }
+    .cal-source-badge {
+      font-size: 10px;
+      font-weight: 600;
+      color: #3730a3;
+      background: #e0e7ff;
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+    .cal-source-badge.is-archived { color: #475569; background: #e2e8f0; }
+    .cal-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px 12px;
+      font-size: 11px;
+      color: #1e293b;
+    }
+    .linked-cal-strip {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed #cbd5e1;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .linked-cal-heading { font-size: 10px; font-weight: 700; color: #475569; text-transform: uppercase; }
+    .linked-cal-chip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 5px;
+      padding: 4px 8px;
+    }
+    .linked-cal-badge {
+      font-size: 9px;
+      font-weight: 600;
+      background: #e0e7ff;
+      color: #3730a3;
+      padding: 1px 5px;
+      border-radius: 3px;
+    }
+    .linked-cal-title { font-weight: 600; color: #0f172a; }
+    .linked-cal-date { margin-left: auto; font-size: 10px; color: #64748b; }
   </style>
 </head>
 <body>
@@ -1155,6 +1501,18 @@ export async function exportMindspacePdf(
   ${layerSectionsHtml.join('\n')}
 </body>
 </html>`;
+
+  return fullHtml;
+}
+
+export async function exportMindspacePdf(
+  db: DatabaseSync,
+  service: MindspaceService,
+  vaultService: VaultService,
+  req: PdfExportRequest,
+  options?: { dataDir?: string },
+): Promise<Buffer> {
+  const fullHtml = await buildMindspaceExportHtml(db, service, vaultService, req, options);
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'adstratica-pdf-'));
   fs.chmodSync(tempDir, 0o700);

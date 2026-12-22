@@ -17,6 +17,18 @@
       "development": "./src/types/*.ts",
       "import": "./dist/types/*.js",
       "default": "./dist/types/*.js"
+    },
+    "./relationships/*": {
+      "types": "./dist/relationships/*.d.ts",
+      "development": "./src/relationships/*.ts",
+      "import": "./dist/relationships/*.js",
+      "default": "./dist/relationships/*.js"
+    },
+    "./discord/*": {
+      "types": "./dist/discord/*.d.ts",
+      "development": "./src/discord/*.ts",
+      "import": "./dist/discord/*.js",
+      "default": "./dist/discord/*.js"
     }
   },
   "scripts": {

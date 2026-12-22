@@ -1,54 +1,71 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Calendar,
   Download,
   Eye,
   EyeOff,
+  Film,
+  GitCommitHorizontal,
   Hand,
   Layers,
   MousePointer,
+  Network,
   Pen,
   Plus,
   RefreshCw,
+  Share2,
   StickyNote,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type {
-  CodeExecResult,
-  FloatingZNote,
-  MindspaceCrossLayerLink,
-  MindspaceEdge,
-  MindspaceGhostPreview,
-  MindspaceLayer,
-  MindspaceNode,
-  ObjectDisplayMode,
-  PdfExportRequest,
-  VaultNoteSummary,
-  VectorPointObj,
-  VectorStroke,
+import {
+  createEmptyDiagramDoc,
+  type AdstraticaDiagramDoc,
+  type CalendarMindspaceSourceKind,
+  type CodeExecResult,
+  type FloatingZNote,
+  type HydratedCalendarEventCard,
+  type MindspaceCalendarEventCreateInput,
+  type MindspaceCalendarNodeUpdateRequest,
+  type MindspaceCrossLayerLink,
+  type MindspaceEdge,
+  type MindspaceGhostPreview,
+  type MindspaceLayer,
+  type MindspaceNode,
+  type ObjectDisplayMode,
+  type PdfExportRequest,
+  type UnifiedCalendarEventDto,
+  type VaultNoteSummary,
+  type VectorPointObj,
+  type VectorStroke,
 } from '@adstratica/shared';
 import { vaultApi } from '../../../api/client';
+import { DiagramEditor } from '../../diagrams/DiagramEditor';
 import { mindspaceApi } from '../api';
+import { CalendarEventModal } from './CalendarEventModal';
 import { CodeApproveDialog, type PendingCodeExecution } from './CodeApproveDialog';
 import { CrossLayerLinkModal } from './CrossLayerLinkModal';
 import { FullFilePane } from './FullFilePane';
 import { InfiniteCanvas, type MindspaceToolMode } from './InfiniteCanvas';
 import { LayerBreadcrumb } from './LayerBreadcrumb';
 import { LayerTreeSidebar } from './LayerTreeSidebar';
+import { DEFAULT_MANIM_TEMPLATE } from './ManimBlockPlayer';
 import { PdfExportDialog } from './PdfExportDialog';
+import { ShareLayerModal } from '../../publishing/ShareLayerModal';
 
-function parseHashQuery(): { layerId: string | null; zoom: number | null } {
-  if (typeof window === 'undefined') return { layerId: null, zoom: null };
+function parseHashQuery(): { layerId: string | null; nodeId: string | null; zoom: number | null } {
+  if (typeof window === 'undefined') return { layerId: null, nodeId: null, zoom: null };
   const hash = window.location.hash || '';
   const qIdx = hash.indexOf('?');
-  if (qIdx === -1) return { layerId: null, zoom: null };
+  if (qIdx === -1) return { layerId: null, nodeId: null, zoom: null };
   const params = new URLSearchParams(hash.slice(qIdx + 1));
   const layerId = params.get('layerId');
+  const nodeId = params.get('nodeId');
   const rawZoom = params.get('zoom');
   const parsedZoom = rawZoom ? Number(rawZoom) : NaN;
   const zoom =
     Number.isFinite(parsedZoom) && parsedZoom >= 0.1 && parsedZoom <= 4.0 ? parsedZoom : null;
-  return { layerId, zoom };
+  return { layerId, nodeId, zoom };
 }
 
 export function MindspaceWorkspace() {
@@ -85,7 +102,11 @@ export function MindspaceWorkspace() {
   const [codeErrors, setCodeErrors] = useState<Record<string, string>>({});
 
   const [linkModalNode, setLinkModalNode] = useState<MindspaceNode | null>(null);
+  const [calendarModalOpen, setCalendarModalOpen] = useState<boolean>(false);
+  const [calendarLinkTargetNode, setCalendarLinkTargetNode] = useState<MindspaceNode | null>(null);
+  const [editingDiagramNode, setEditingDiagramNode] = useState<MindspaceNode | null>(null);
   const [pdfDialogOpen, setPdfDialogOpen] = useState<boolean>(false);
+  const [shareModalOpen, setShareModalOpen] = useState<boolean>(false);
   const [mobileLayersOpen, setMobileLayersOpen] = useState<boolean>(false);
   const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
@@ -96,32 +117,52 @@ export function MindspaceWorkspace() {
     setStatusMessage(err instanceof Error ? err.message : fallback);
   }, []);
 
-  const loadLayerBundle = useCallback(async (layerId: string): Promise<boolean> => {
-    try {
-      const bundle = await mindspaceApi.getLayerBundle(layerId);
-      activeLayerIdRef.current = bundle.layer.id;
-      setActiveLayerId(bundle.layer.id);
-      setBreadcrumbs(bundle.breadcrumbs);
-      setNodes(bundle.nodes);
-      setEdges(bundle.edges);
-      setLinks(bundle.links);
-      setGhosts(bundle.ghostPreviews);
-      setDrawings(bundle.drawings);
-      setZNotes(bundle.notes);
-      setGlobalNotesVisible(bundle.layer.globalNotesVisible !== false);
-      setSelectedNodeIds([]);
-      setWikilinkNote(null);
-      const autoFullFile = bundle.nodes.find((n) => n.displayMode === 'full-file');
-      setFullFileNodeId(autoFullFile?.id ?? null);
-      return true;
-    } catch (err) {
-      reportError(err, 'Failed to load layer');
-      return false;
-    }
-  }, [reportError]);
+  const loadLayerBundle = useCallback(
+    async (layerId: string, focusNodeId?: string | null): Promise<boolean> => {
+      try {
+        const bundle = await mindspaceApi.getLayerBundle(layerId);
+        activeLayerIdRef.current = bundle.layer.id;
+        setActiveLayerId(bundle.layer.id);
+        setBreadcrumbs(bundle.breadcrumbs);
+        setNodes(bundle.nodes);
+        setEdges(bundle.edges);
+        setLinks(bundle.links);
+        setGhosts(bundle.ghostPreviews);
+        setDrawings(bundle.drawings);
+        setZNotes(bundle.notes);
+        setGlobalNotesVisible(bundle.layer.globalNotesVisible !== false);
+        setWikilinkNote(null);
+
+        const targetFocus = focusNodeId
+          ? bundle.nodes.find((n) => n.id === focusNodeId)
+          : undefined;
+        if (targetFocus) {
+          setSelectedNodeIds([targetFocus.id]);
+          setViewport((prev) => {
+            const z = prev.zoom || 1;
+            return {
+              x: Math.round(420 - (targetFocus.x + targetFocus.width / 2) * z),
+              y: Math.round(260 - (targetFocus.y + targetFocus.height / 2) * z),
+              zoom: z,
+            };
+          });
+        } else {
+          setSelectedNodeIds([]);
+        }
+
+        const autoFullFile = bundle.nodes.find((n) => n.displayMode === 'full-file');
+        setFullFileNodeId(autoFullFile?.id ?? null);
+        return true;
+      } catch (err) {
+        reportError(err, 'Failed to load layer');
+        return false;
+      }
+    },
+    [reportError],
+  );
 
   const refreshAll = useCallback(
-    async (preferredLayerId?: string | null) => {
+    async (preferredLayerId?: string | null, preferredNodeId?: string | null) => {
       try {
         const [{ layers: layerList }, vaultRes] = await Promise.all([
           mindspaceApi.listLayers(true),
@@ -136,7 +177,7 @@ export function MindspaceWorkspace() {
           layerList[0]?.id ??
           '';
         if (targetId) {
-          await loadLayerBundle(targetId);
+          await loadLayerBundle(targetId, preferredNodeId);
         }
       } catch (err) {
         reportError(err, 'Failed to load Mind Space');
@@ -146,22 +187,24 @@ export function MindspaceWorkspace() {
   );
 
   useEffect(() => {
-    const { layerId, zoom } = parseHashQuery();
+    const { layerId, nodeId, zoom } = parseHashQuery();
     if (zoom !== null) {
       setViewport((v) => ({ ...v, zoom }));
     }
-    void refreshAll(layerId);
+    void refreshAll(layerId, nodeId);
   }, [refreshAll]);
 
   useEffect(() => {
     const onHashChange = () => {
-      const { layerId, zoom } = parseHashQuery();
+      const { layerId, nodeId, zoom } = parseHashQuery();
       if (zoom !== null) {
         setViewport((v) => ({ ...v, zoom }));
       }
       if (layerId && layerId !== activeLayerIdRef.current) {
         activeLayerIdRef.current = layerId;
-        void loadLayerBundle(layerId);
+        void loadLayerBundle(layerId, nodeId);
+      } else if (nodeId) {
+        void loadLayerBundle(activeLayerIdRef.current, nodeId);
       }
     };
     window.addEventListener('hashchange', onHashChange);
@@ -251,6 +294,97 @@ export function MindspaceWorkspace() {
       setSelectedNodeIds([res.node.id]);
     } catch (err) {
       reportError(err, 'Failed to add node');
+    }
+  };
+
+  const handleCreateDiagramNode = async () => {
+    if (!activeLayerId) return;
+    try {
+      const diagramCount = nodes.filter(
+        (n) =>
+          n.extra?.adstraticaKind === 'diagram' ||
+          Boolean(n.diagramDoc) ||
+          Boolean(n.file && n.file.toLowerCase().endsWith('.diagram.json')),
+      ).length;
+      const res = await mindspaceApi.createDiagramNode(activeLayerId, {
+        title: `Architecture Diagram ${diagramCount + 1}`,
+        displayMode: 'inline',
+      });
+      setNodes((prev) => [...prev, res.node]);
+      setSelectedNodeIds([res.node.id]);
+    } catch (err) {
+      reportError(err, 'Failed to create diagram node');
+    }
+  };
+
+  const handleCreateManimNode = async () => {
+    if (!activeLayerId) return;
+    try {
+      const manimCount = nodes.filter((n) => n.extra?.adstraticaKind === 'manim').length;
+      const offset = nodes.length;
+      const res = await mindspaceApi.createNode({
+        layerId: activeLayerId,
+        type: 'text',
+        label: `Manim Scene ${manimCount + 1}`,
+        text: DEFAULT_MANIM_TEMPLATE,
+        x: 120 + (offset % 3) * 340,
+        y: 120 + Math.floor(offset / 3) * 240,
+        width: 440,
+        height: 320,
+        color: '#7c3aed',
+        displayMode: 'inline',
+        extra: {
+          adstraticaKind: 'manim',
+          manimQuality: 'ql',
+          manimFormat: 'mp4',
+          manimSceneName: 'CircleToSquare',
+        },
+      });
+      setNodes((prev) => [...prev, res.node]);
+      setSelectedNodeIds([res.node.id]);
+    } catch (err) {
+      reportError(err, 'Failed to create Manim node');
+    }
+  };
+
+  const handleUpdateNodeExtra = async (
+    nodeId: string,
+    extraPatch: Record<string, unknown>,
+  ) => {
+    const existing = nodes.find((n) => n.id === nodeId);
+    const mergedExtra = { ...(existing?.extra ?? {}), ...extraPatch };
+    try {
+      const res = await mindspaceApi.updateNode(nodeId, { extra: mergedExtra });
+      setNodes((prev) => prev.map((n) => (n.id === nodeId ? res.node : n)));
+    } catch (err) {
+      reportError(err, 'Failed to save Manim node metadata');
+    }
+  };
+
+  const handleSaveDiagramNode = async (nodeId: string, updatedDoc: AdstraticaDiagramDoc) => {
+    try {
+      const res = await mindspaceApi.updateDiagramNode(nodeId, {
+        doc: updatedDoc,
+        title: updatedDoc.title,
+      });
+      setNodes((prev) => prev.map((n) => (n.id === nodeId ? res.node : n)));
+      setEditingDiagramNode(null);
+    } catch (err) {
+      reportError(err, 'Failed to save diagram');
+    }
+  };
+
+  const handleSaveVaultNoteDirectly = async (relPath: string, content: string) => {
+    try {
+      const updated = await vaultApi.putNote(relPath, content);
+      setWikilinkNote((prev) =>
+        prev && prev.relPath === relPath ? { ...prev, content: updated.rawMarkdown } : prev,
+      );
+      setNodes((prev) =>
+        prev.map((n) => (n.file === relPath ? { ...n, text: updated.rawMarkdown } : n)),
+      );
+    } catch (err) {
+      reportError(err, 'Failed to save vault note');
     }
   };
 
@@ -464,6 +598,108 @@ export function MindspaceWorkspace() {
     } catch (err) {
       reportError(err, 'Failed to create cross-layer link');
     }
+  };
+
+  const handleConnectSelectedNodes = async () => {
+    if (!activeLayerId || selectedNodeIds.length !== 2) return;
+    try {
+      const [fromNode, toNode] = selectedNodeIds;
+      const res = await mindspaceApi.createEdge({
+        layerId: activeLayerId,
+        fromNode: fromNode!,
+        toNode: toNode!,
+        toEnd: 'arrow',
+      });
+      setEdges((prev) => [...prev, res.edge]);
+    } catch (err) {
+      reportError(err, 'Failed to connect objects');
+    }
+  };
+
+  const handlePlaceExistingCalendarEvent = async (
+    ev: UnifiedCalendarEventDto,
+    connectSelected: boolean,
+  ) => {
+    if (!activeLayerId) return;
+    const sourceKind = (ev.sourceKind ??
+      (ev.source === 'mihogar_dayoff'
+        ? 'mihogar_day_off'
+        : ev.source)) as CalendarMindspaceSourceKind;
+    const sourceId = ev.sourceId ?? ev.id.split(':').slice(1).join(':');
+    const res = await mindspaceApi.placeCalendarNode(activeLayerId, {
+      sourceKind,
+      sourceId,
+      homeId: ev.homeId ?? null,
+      linkedNodeIds: connectSelected ? selectedNodeIds : undefined,
+    });
+    await loadLayerBundle(activeLayerId, res.node.id);
+  };
+
+  const handleCreateAndPlaceCalendarEvent = async (
+    input: MindspaceCalendarEventCreateInput,
+    connectSelected: boolean,
+  ) => {
+    if (!activeLayerId) return;
+    const res = await mindspaceApi.placeCalendarNode(activeLayerId, {
+      createEvent: input,
+      linkedNodeIds: connectSelected ? selectedNodeIds : undefined,
+    });
+    await loadLayerBundle(activeLayerId, res.node.id);
+  };
+
+  const handleLinkExistingCalendarToNode = async (
+    ev: UnifiedCalendarEventDto,
+    targetNode: MindspaceNode,
+  ) => {
+    const sourceKind = (ev.sourceKind ??
+      (ev.source === 'mihogar_dayoff'
+        ? 'mihogar_day_off'
+        : ev.source)) as CalendarMindspaceSourceKind;
+    const sourceId = ev.sourceId ?? ev.id.split(':').slice(1).join(':');
+    await mindspaceApi.createCalendarLink({
+      sourceKind,
+      sourceId,
+      homeId: ev.homeId ?? null,
+      layerId: targetNode.layerId,
+      nodeId: targetNode.id,
+      linkRole: 'reference',
+      label: ev.title,
+    });
+    await loadLayerBundle(activeLayerId);
+  };
+
+  const handleUpdateCalendarNode = async (
+    nodeId: string,
+    patch: MindspaceCalendarNodeUpdateRequest,
+  ) => {
+    try {
+      const res = await mindspaceApi.updateCalendarNode(nodeId, patch);
+      setNodes((prev) => prev.map((n) => (n.id === nodeId ? res.node : n)));
+    } catch (err) {
+      reportError(err, 'Failed to update calendar event');
+    }
+  };
+
+  const handleUnlinkCalendarEvent = async (
+    nodeId: string,
+    sourceKind: CalendarMindspaceSourceKind,
+    sourceId: string,
+  ) => {
+    try {
+      await mindspaceApi.unlinkCalendarEvent({ sourceKind, sourceId, nodeId });
+      await loadLayerBundle(activeLayerId);
+    } catch (err) {
+      reportError(err, 'Failed to unlink calendar event');
+    }
+  };
+
+  const handleJumpToCalendar = (ev: HydratedCalendarEventCard) => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams();
+    if (ev.startDateIso) params.set('date', ev.startDateIso);
+    params.set('sourceKind', ev.sourceKind);
+    params.set('sourceId', ev.sourceId);
+    window.location.hash = `#/calendar?${params.toString()}`;
   };
 
   const handleOpenWikilink = async (target: string) => {
@@ -699,6 +935,55 @@ export function MindspaceWorkspace() {
 
           <button
             type="button"
+            data-testid="mindspace-new-diagram-btn"
+            onClick={() => void handleCreateDiagramNode()}
+            className="inline-flex items-center gap-1 rounded border px-2 py-1 font-medium"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            <Network className="h-3.5 w-3.5" />
+            New Diagram
+          </button>
+
+          <button
+            type="button"
+            data-testid="mindspace-new-manim-btn"
+            onClick={() => void handleCreateManimNode()}
+            className="inline-flex items-center gap-1 rounded border px-2 py-1 font-medium"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            <Film className="h-3.5 w-3.5 text-violet-400" />
+            Manim
+          </button>
+
+          <button
+            type="button"
+            data-testid="mindspace-add-calendar-btn"
+            onClick={() => {
+              setCalendarLinkTargetNode(null);
+              setCalendarModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1 rounded border px-2 py-1 font-medium"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            <Calendar className="h-3.5 w-3.5" />
+            Calendar Event
+          </button>
+
+          {selectedNodeIds.length === 2 && (
+            <button
+              type="button"
+              data-testid="mindspace-connect-edge-btn"
+              onClick={() => void handleConnectSelectedNodes()}
+              className="inline-flex items-center gap-1 rounded border px-2 py-1 font-medium"
+              style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
+            >
+              <GitCommitHorizontal className="h-3.5 w-3.5" />
+              Connect Edge
+            </button>
+          )}
+
+          <button
+            type="button"
             disabled={nodes.length === 0}
             onClick={() => {
               const target =
@@ -763,6 +1048,18 @@ export function MindspaceWorkspace() {
               <ZoomIn className="h-3.5 w-3.5" />
             </button>
           </div>
+
+          <button
+            type="button"
+            data-testid="mindspace-share-btn"
+            disabled={!activeLayerId}
+            onClick={() => setShareModalOpen(true)}
+            className="inline-flex items-center gap-1 rounded border px-2.5 py-1 font-medium disabled:opacity-50"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            <Share2 className="h-3.5 w-3.5" />
+            Share
+          </button>
 
           <button
             type="button"
@@ -878,6 +1175,17 @@ export function MindspaceWorkspace() {
             setPendingCode({ blockId, language, code })
           }
           onOpenWikilink={(target) => void handleOpenWikilink(target)}
+          onUpdateCalendarNode={(nodeId, patch) => void handleUpdateCalendarNode(nodeId, patch)}
+          onOpenCalendarLinkModal={(node) => {
+            setCalendarLinkTargetNode(node);
+            setCalendarModalOpen(true);
+          }}
+          onUnlinkCalendarEvent={(nodeId, sk, sid) =>
+            void handleUnlinkCalendarEvent(nodeId, sk, sid)
+          }
+          onJumpToCalendar={handleJumpToCalendar}
+          onOpenDiagramEditor={(node) => setEditingDiagramNode(node)}
+          onUpdateNodeExtra={(nodeId, patch) => void handleUpdateNodeExtra(nodeId, patch)}
         />
 
         {(activeFullFileNode || wikilinkNote) && (
@@ -920,6 +1228,9 @@ export function MindspaceWorkspace() {
               setPendingCode({ blockId, language, code })
             }
             onOpenWikilink={(target) => void handleOpenWikilink(target)}
+            onSaveVaultNote={(relPath, content) => handleSaveVaultNoteDirectly(relPath, content)}
+            onOpenDiagramEditor={(node) => setEditingDiagramNode(node)}
+            onUpdateNodeExtra={(nodeId, patch) => void handleUpdateNodeExtra(nodeId, patch)}
           />
         )}
       </div>
@@ -940,6 +1251,19 @@ export function MindspaceWorkspace() {
         onClose={() => setLinkModalNode(null)}
       />
 
+      <CalendarEventModal
+        isOpen={calendarModalOpen}
+        selectedNodeIds={selectedNodeIds}
+        linkTargetNode={calendarLinkTargetNode}
+        onPlaceExisting={(ev, connectSel) => handlePlaceExistingCalendarEvent(ev, connectSel)}
+        onCreateAndPlace={(input, connectSel) => handleCreateAndPlaceCalendarEvent(input, connectSel)}
+        onLinkExistingToNode={(ev, targetNode) => handleLinkExistingCalendarToNode(ev, targetNode)}
+        onClose={() => {
+          setCalendarModalOpen(false);
+          setCalendarLinkTargetNode(null);
+        }}
+      />
+
       <PdfExportDialog
         isOpen={pdfDialogOpen}
         layers={layers}
@@ -951,6 +1275,30 @@ export function MindspaceWorkspace() {
         onExportPdf={(req) => void handleExportPdf(req)}
         onClose={() => setPdfDialogOpen(false)}
       />
+
+      <ShareLayerModal
+        isOpen={shareModalOpen}
+        layerId={activeLayerId}
+        layerName={layers.find((l) => l.id === activeLayerId)?.name ?? 'Layer'}
+        onClose={() => setShareModalOpen(false)}
+      />
+
+      {editingDiagramNode && (
+        <DiagramEditor
+          isOpen
+          initialDoc={
+            editingDiagramNode.diagramDoc ??
+            createEmptyDiagramDoc({
+              title:
+                editingDiagramNode.label ||
+                editingDiagramNode.file ||
+                'Architecture Diagram',
+            })
+          }
+          onSave={(updatedDoc) => handleSaveDiagramNode(editingDiagramNode.id, updatedDoc)}
+          onClose={() => setEditingDiagramNode(null)}
+        />
+      )}
     </div>
   );
 }

@@ -3,14 +3,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
+  AdstraticaDiagramDoc,
   JsonCanvasDocument,
   VaultCanvasDto,
   VaultConflictEntry,
+  VaultDiagramDto,
+  VaultDiagramSummary,
   VaultLinkEdge,
   VaultNoteDto,
   VaultNoteSummary,
   VaultSearchResult,
   VaultSyncReport,
+} from '@adstratica/shared';
+import {
+  createEmptyDiagramDoc,
+  parseDiagramJson,
+  serializeDiagramDoc,
+  validateAndNormalizeDiagramDoc,
 } from '@adstratica/shared';
 import type { ServerConfig } from '../config.js';
 import { parseCanvasDocument, serializeCanvasDocument } from './canvas.js';
@@ -47,9 +56,21 @@ interface CanvasRow {
   updated_at_ms: number;
 }
 
+interface DiagramRow {
+  id: number;
+  rel_path: string;
+  title: string;
+  doc_json: string;
+  raw_json: string;
+  content_hash: string;
+  disk_mtime_ms: number;
+  is_deleted: number;
+  updated_at_ms: number;
+}
+
 interface SyncStateRow {
   rel_path: string;
-  kind: 'note' | 'canvas';
+  kind: 'note' | 'canvas' | 'diagram';
   last_synced_hash: string;
   last_disk_mtime_ms: number;
   last_synced_at_ms: number;
@@ -69,6 +90,13 @@ export class VaultPathError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'VaultPathError';
+  }
+}
+
+export class VaultValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'VaultValidationError';
   }
 }
 
@@ -95,7 +123,7 @@ export class VaultService {
 
   normalizeRelPath(
     inputPath: string,
-    options?: { requiredExt?: '.md' | '.canvas' },
+    options?: { requiredExt?: '.md' | '.canvas' | '.diagram.json' },
   ): string {
     const trimmed = inputPath.replace(/\\/g, '/').trim();
     if (!trimmed || trimmed.includes('\0') || trimmed.startsWith('/') || /^[a-zA-Z]:/.test(trimmed)) {
@@ -124,7 +152,7 @@ export class VaultService {
 
   resolveSafeVaultPath(
     relPath: string,
-    options?: { requiredExt?: '.md' | '.canvas' },
+    options?: { requiredExt?: '.md' | '.canvas' | '.diagram.json' },
   ): { relPath: string; absPath: string } {
     const normalized = this.normalizeRelPath(relPath, options);
     const realVaultDir = fs.realpathSync(this.vaultDir);
@@ -180,10 +208,13 @@ export class VaultService {
     return Math.trunc(stat.mtimeMs);
   }
 
-  private walkDiskFiles(): Map<string, { kind: 'note' | 'canvas'; absPath: string; content: string; hash: string; mtimeMs: number }> {
+  private walkDiskFiles(): Map<
+    string,
+    { kind: 'note' | 'canvas' | 'diagram'; absPath: string; content: string; hash: string; mtimeMs: number }
+  > {
     const found = new Map<
       string,
-      { kind: 'note' | 'canvas'; absPath: string; content: string; hash: string; mtimeMs: number }
+      { kind: 'note' | 'canvas' | 'diagram'; absPath: string; content: string; hash: string; mtimeMs: number }
     >();
 
     const walk = (dir: string): void => {
@@ -191,20 +222,22 @@ export class VaultService {
       const entries = fs.readdirSync(dir, { withFileTypes: true });
       for (const entry of entries) {
         if (entry.name.startsWith('.')) continue;
-        if (/\.conflict-\d{8}T\d{6}(?:-\d+)?\.(?:md|canvas)$/i.test(entry.name)) continue;
+        if (/\.conflict-\d{8}T\d{6}(?:-\d+)?\.(?:md|canvas|diagram\.json)$/i.test(entry.name)) continue;
         if (entry.name.includes('.tmp-')) continue;
 
         const absPath = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           walk(absPath);
         } else if (entry.isFile()) {
+          const lowerName = entry.name.toLowerCase();
+          const isDiagram = lowerName.endsWith('.diagram.json');
           const ext = path.extname(entry.name).toLowerCase();
-          if (ext !== '.md' && ext !== '.canvas') continue;
+          if (!isDiagram && ext !== '.md' && ext !== '.canvas') continue;
           const relPath = path.relative(this.vaultDir, absPath).split(path.sep).join('/');
           const content = fs.readFileSync(absPath, 'utf8');
           const stat = fs.statSync(absPath);
           found.set(relPath, {
-            kind: ext === '.md' ? 'note' : 'canvas',
+            kind: isDiagram ? 'diagram' : ext === '.md' ? 'note' : 'canvas',
             absPath,
             content,
             hash: sha256Hex(content),
@@ -319,6 +352,49 @@ export class VaultService {
     return this.getCanvas(relPath)!;
   }
 
+  private upsertDiagramDbRecord(
+    relPath: string,
+    rawJson: string,
+    mtimeMs: number,
+    updatedAtMs = Date.now(),
+  ): VaultDiagramDto {
+    const parsed = parseDiagramJson(rawJson);
+    const doc = parsed.ok
+      ? parsed.doc
+      : createEmptyDiagramDoc({
+          title: path.posix.basename(relPath).replace(/\.diagram\.json$/i, '') || 'Untitled Diagram',
+        });
+    const hash = sha256Hex(rawJson);
+
+    this.db
+      .prepare(
+        `INSERT INTO vault_diagrams (
+           rel_path, title, doc_json, raw_json,
+           content_hash, disk_mtime_ms, is_deleted, created_at_ms, updated_at_ms
+         ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+         ON CONFLICT(rel_path) DO UPDATE SET
+           title = excluded.title,
+           doc_json = excluded.doc_json,
+           raw_json = excluded.raw_json,
+           content_hash = excluded.content_hash,
+           disk_mtime_ms = excluded.disk_mtime_ms,
+           is_deleted = 0,
+           updated_at_ms = excluded.updated_at_ms`,
+      )
+      .run(
+        relPath,
+        doc.title,
+        JSON.stringify(doc),
+        rawJson,
+        hash,
+        mtimeMs,
+        updatedAtMs,
+        updatedAtMs,
+      );
+
+    return this.getDiagram(relPath)!;
+  }
+
   private replaceLinksForSource(
     sourcePath: string,
     links: Array<{ targetRaw: string; linkType: 'wikilink' | 'embed' | 'canvas_file'; aliasText: string | null }>,
@@ -379,7 +455,12 @@ export class VaultService {
     }
   }
 
-  private setSyncState(relPath: string, kind: 'note' | 'canvas', hash: string, mtimeMs: number): void {
+  private setSyncState(
+    relPath: string,
+    kind: 'note' | 'canvas' | 'diagram',
+    hash: string,
+    mtimeMs: number,
+  ): void {
     this.db
       .prepare(
         `INSERT INTO vault_sync_state (rel_path, kind, last_synced_hash, last_disk_mtime_ms, last_synced_at_ms)
@@ -394,7 +475,8 @@ export class VaultService {
   }
 
   private writeConflictCopy(relPath: string, content: string, reason: string): VaultConflictEntry {
-    const ext = path.posix.extname(relPath);
+    const isDiagram = relPath.toLowerCase().endsWith('.diagram.json');
+    const ext = isDiagram ? '.diagram.json' : path.posix.extname(relPath);
     const stem = relPath.slice(0, relPath.length - ext.length);
     const stamp = formatConflictStamp();
     let conflictRel = `${stem}.conflict-${stamp}${ext}`;
@@ -505,6 +587,7 @@ export class VaultService {
     const diskFiles = this.walkDiskFiles();
     const noteRows = this.db.prepare(`SELECT * FROM vault_notes`).all() as unknown as NoteRow[];
     const canvasRows = this.db.prepare(`SELECT * FROM vault_canvases`).all() as unknown as CanvasRow[];
+    const diagramRows = this.db.prepare(`SELECT * FROM vault_diagrams`).all() as unknown as DiagramRow[];
     const syncRows = this.db.prepare(`SELECT * FROM vault_sync_state`).all() as unknown as SyncStateRow[];
 
     const dbNotes = new Map<string, NoteRow>();
@@ -513,6 +596,9 @@ export class VaultService {
     const dbCanvases = new Map<string, CanvasRow>();
     for (const r of canvasRows) dbCanvases.set(r.rel_path, r);
 
+    const dbDiagrams = new Map<string, DiagramRow>();
+    for (const r of diagramRows) dbDiagrams.set(r.rel_path, r);
+
     const syncStates = new Map<string, SyncStateRow>();
     for (const r of syncRows) syncStates.set(r.rel_path, r);
 
@@ -520,19 +606,47 @@ export class VaultService {
       ...diskFiles.keys(),
       ...dbNotes.keys(),
       ...dbCanvases.keys(),
+      ...dbDiagrams.keys(),
       ...syncStates.keys(),
     ]);
 
     for (const relPath of allPaths) {
       const disk = diskFiles.get(relPath);
-      const isCanvas = relPath.toLowerCase().endsWith('.canvas');
-      const dbNote = isCanvas ? undefined : dbNotes.get(relPath);
-      const dbCanvas = isCanvas ? dbCanvases.get(relPath) : undefined;
-      const dbEntry = isCanvas ? dbCanvas : dbNote;
+      const lowerRel = relPath.toLowerCase();
+      const isDiagram = lowerRel.endsWith('.diagram.json');
+      const isCanvas = !isDiagram && lowerRel.endsWith('.canvas');
+      const pathKind: 'note' | 'canvas' | 'diagram' = isDiagram
+        ? 'diagram'
+        : isCanvas
+          ? 'canvas'
+          : 'note';
+      const dbNote = pathKind === 'note' ? dbNotes.get(relPath) : undefined;
+      const dbCanvas = pathKind === 'canvas' ? dbCanvases.get(relPath) : undefined;
+      const dbDiagram = pathKind === 'diagram' ? dbDiagrams.get(relPath) : undefined;
+      const dbEntry = pathKind === 'diagram' ? dbDiagram : pathKind === 'canvas' ? dbCanvas : dbNote;
       const dbDeleted = dbEntry ? Boolean(dbEntry.is_deleted) : false;
-      const dbContent = isCanvas ? dbCanvas?.raw_json : dbNote?.raw_markdown;
+      const dbContent =
+        pathKind === 'diagram'
+          ? dbDiagram?.raw_json
+          : pathKind === 'canvas'
+            ? dbCanvas?.raw_json
+            : dbNote?.raw_markdown;
       const dbHash = dbEntry?.content_hash;
       const base = syncStates.get(relPath);
+
+      const upsertFromDisk = (d: {
+        kind: 'note' | 'canvas' | 'diagram';
+        content: string;
+        mtimeMs: number;
+      }) => {
+        if (d.kind === 'note') {
+          this.upsertNoteDbRecord(relPath, d.content, d.mtimeMs);
+        } else if (d.kind === 'canvas') {
+          this.upsertCanvasDbRecord(relPath, d.content, d.mtimeMs);
+        } else {
+          this.upsertDiagramDbRecord(relPath, d.content, d.mtimeMs);
+        }
+      };
 
       if (disk && (!dbEntry || dbDeleted)) {
         if (base && dbDeleted && disk.hash === base.last_synced_hash) {
@@ -542,11 +656,7 @@ export class VaultService {
           report.deletedFromDisk += 1;
         } else {
           // New on disk or modified on disk after DB delete -> import to DB
-          if (disk.kind === 'note') {
-            this.upsertNoteDbRecord(relPath, disk.content, disk.mtimeMs);
-          } else {
-            this.upsertCanvasDbRecord(relPath, disk.content, disk.mtimeMs);
-          }
+          upsertFromDisk(disk);
           this.setSyncState(relPath, disk.kind, disk.hash, disk.mtimeMs);
           report.importedFromDisk += 1;
         }
@@ -556,7 +666,9 @@ export class VaultService {
       if (!disk && dbEntry && !dbDeleted && dbContent !== undefined && dbHash !== undefined) {
         if (base && dbHash === base.last_synced_hash) {
           // Deleted on disk since last sync, unchanged in DB -> soft delete in DB
-          if (isCanvas) {
+          if (pathKind === 'diagram') {
+            this.db.prepare(`UPDATE vault_diagrams SET is_deleted = 1, updated_at_ms = ? WHERE rel_path = ?`).run(Date.now(), relPath);
+          } else if (pathKind === 'canvas') {
             this.db.prepare(`UPDATE vault_canvases SET is_deleted = 1, updated_at_ms = ? WHERE rel_path = ?`).run(Date.now(), relPath);
           } else {
             this.db.prepare(`UPDATE vault_notes SET is_deleted = 1, updated_at_ms = ? WHERE rel_path = ?`).run(Date.now(), relPath);
@@ -568,7 +680,7 @@ export class VaultService {
           // New in DB (or modified in DB while removed on disk) -> export to disk
           const { absPath } = this.resolveSafeVaultPath(relPath);
           const mtimeMs = this.writeAtomic(absPath, relPath, dbContent);
-          this.setSyncState(relPath, isCanvas ? 'canvas' : 'note', dbHash, mtimeMs);
+          this.setSyncState(relPath, pathKind, dbHash, mtimeMs);
           report.exportedToDisk += 1;
         }
         continue;
@@ -593,11 +705,7 @@ export class VaultService {
               'Divergent initial state between disk and database',
             );
             report.conflicts.push(conflict);
-            if (disk.kind === 'note') {
-              this.upsertNoteDbRecord(relPath, disk.content, disk.mtimeMs);
-            } else {
-              this.upsertCanvasDbRecord(relPath, disk.content, disk.mtimeMs);
-            }
+            upsertFromDisk(disk);
             this.setSyncState(relPath, disk.kind, disk.hash, disk.mtimeMs);
             report.updatedFromDisk += 1;
           }
@@ -612,11 +720,7 @@ export class VaultService {
         }
 
         if (diskChanged && !dbChanged) {
-          if (disk.kind === 'note') {
-            this.upsertNoteDbRecord(relPath, disk.content, disk.mtimeMs);
-          } else {
-            this.upsertCanvasDbRecord(relPath, disk.content, disk.mtimeMs);
-          }
+          upsertFromDisk(disk);
           this.setSyncState(relPath, disk.kind, disk.hash, disk.mtimeMs);
           report.updatedFromDisk += 1;
         } else if (!diskChanged && dbChanged) {
@@ -633,11 +737,7 @@ export class VaultService {
             'Concurrent modification on both disk and database',
           );
           report.conflicts.push(conflict);
-          if (disk.kind === 'note') {
-            this.upsertNoteDbRecord(relPath, disk.content, disk.mtimeMs);
-          } else {
-            this.upsertCanvasDbRecord(relPath, disk.content, disk.mtimeMs);
-          }
+          upsertFromDisk(disk);
           this.setSyncState(relPath, disk.kind, disk.hash, disk.mtimeMs);
           report.updatedFromDisk += 1;
         }
@@ -831,6 +931,115 @@ export class VaultService {
         .prepare(`UPDATE vault_canvases SET is_deleted = 1, updated_at_ms = ? WHERE rel_path = ?`)
         .run(Date.now(), relPath);
       this.db.prepare(`DELETE FROM vault_links WHERE source_path = ?`).run(relPath);
+      this.db.prepare(`DELETE FROM vault_sync_state WHERE rel_path = ?`).run(relPath);
+      fs.rmSync(absPath, { force: true });
+      return true;
+    });
+  }
+
+  listDiagrams(): VaultDiagramSummary[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, rel_path, title, doc_json, updated_at_ms
+         FROM vault_diagrams
+         WHERE is_deleted = 0
+         ORDER BY updated_at_ms DESC, rel_path ASC`,
+      )
+      .all() as unknown as Array<{
+      id: number;
+      rel_path: string;
+      title: string;
+      doc_json: string;
+      updated_at_ms: number;
+    }>;
+
+    return rows.map((row) => {
+      let nodeCount = 0;
+      let connectorCount = 0;
+      try {
+        const parsed = JSON.parse(row.doc_json) as { nodes?: unknown[]; connectors?: unknown[] };
+        nodeCount = Array.isArray(parsed.nodes) ? parsed.nodes.length : 0;
+        connectorCount = Array.isArray(parsed.connectors) ? parsed.connectors.length : 0;
+      } catch {
+        // ignore
+      }
+      return {
+        id: Number(row.id),
+        relPath: row.rel_path,
+        title: row.title,
+        nodeCount,
+        connectorCount,
+        updatedAtMs: Number(row.updated_at_ms),
+      };
+    });
+  }
+
+  getDiagram(relPathInput: string): VaultDiagramDto | null {
+    const { relPath } = this.resolveSafeVaultPath(relPathInput, { requiredExt: '.diagram.json' });
+    const row = this.db
+      .prepare(`SELECT * FROM vault_diagrams WHERE rel_path = ? AND is_deleted = 0`)
+      .get(relPath) as DiagramRow | undefined;
+    if (!row) return null;
+
+    let doc: AdstraticaDiagramDoc;
+    try {
+      const parsed = validateAndNormalizeDiagramDoc(JSON.parse(row.doc_json));
+      doc = parsed.ok ? parsed.doc : createEmptyDiagramDoc({ title: row.title });
+    } catch {
+      doc = createEmptyDiagramDoc({ title: row.title });
+    }
+
+    return {
+      id: Number(row.id),
+      relPath: row.rel_path,
+      title: row.title,
+      doc,
+      contentHash: row.content_hash,
+      diskMtimeMs: Number(row.disk_mtime_ms),
+      updatedAtMs: Number(row.updated_at_ms),
+    };
+  }
+
+  async upsertDiagram(
+    relPathInput: string,
+    inputDoc: unknown,
+    options?: { writeToDisk?: boolean },
+  ): Promise<VaultDiagramDto> {
+    return this.runSerialized(() => {
+      const { relPath, absPath } = this.resolveSafeVaultPath(relPathInput, {
+        requiredExt: '.diagram.json',
+      });
+      const validated = validateAndNormalizeDiagramDoc(inputDoc);
+      if (!validated.ok) {
+        throw new VaultValidationError(validated.error);
+      }
+      const rawJson = serializeDiagramDoc(validated.doc);
+      const writeToDisk = options?.writeToDisk ?? true;
+      let mtimeMs = Date.now();
+      if (writeToDisk) {
+        mtimeMs = this.writeAtomic(absPath, relPath, rawJson);
+      }
+      const diagram = this.upsertDiagramDbRecord(relPath, rawJson, mtimeMs);
+      if (writeToDisk) {
+        this.setSyncState(relPath, 'diagram', diagram.contentHash, mtimeMs);
+      }
+      return diagram;
+    });
+  }
+
+  async deleteDiagram(relPathInput: string): Promise<boolean> {
+    return this.runSerialized(() => {
+      const { relPath, absPath } = this.resolveSafeVaultPath(relPathInput, {
+        requiredExt: '.diagram.json',
+      });
+      const existing = this.db
+        .prepare(`SELECT id FROM vault_diagrams WHERE rel_path = ? AND is_deleted = 0`)
+        .get(relPath);
+      if (!existing) return false;
+
+      this.db
+        .prepare(`UPDATE vault_diagrams SET is_deleted = 1, updated_at_ms = ? WHERE rel_path = ?`)
+        .run(Date.now(), relPath);
       this.db.prepare(`DELETE FROM vault_sync_state WHERE rel_path = ?`).run(relPath);
       fs.rmSync(absPath, { force: true });
       return true;
