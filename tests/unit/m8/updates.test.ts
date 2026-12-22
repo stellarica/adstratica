@@ -460,6 +460,9 @@ test('Manifest Generators & Authenticated Feed Endpoints: serves signed Tauri v2
     const tauriJson = tauriNewerRes.json() as TauriUpdaterManifest;
     assert.equal(tauriJson.version, '0.2.0');
     assert.ok(tauriJson.platforms['linux-x86_64']?.signature);
+    // AppImage artifact: advertised for AppImage installs, never for .deb installs
+    assert.equal(tauriJson.platforms['linux-x86_64-appimage']?.url, tauriJson.platforms['linux-x86_64']?.url);
+    assert.equal(tauriJson.platforms['linux-x86_64-deb'], undefined);
 
     const tauriCurrentRes = await ctx.app.inject({
       method: 'GET',
@@ -966,6 +969,7 @@ test('GitHub Releases distribution: --artifact-base-url signs flat release-asset
     ['android', 'web-dist.zip'],
     ['android', 'adstratica-0.3.0.apk'],
     ['firefox', 'adstratica-discord-bridge-0.3.0.xpi'],
+    ['extras', 'adstratica_0.3.0_amd64.deb'],
   ];
   for (const [folder, name] of files) {
     fs.mkdirSync(path.join(outDir, 'artifacts', folder), { recursive: true });
@@ -985,9 +989,17 @@ test('GitHub Releases distribution: --artifact-base-url signs flat release-asset
       assert.ok(art);
       assert.equal(art.url, `${ghBase}/${encodeURIComponent(art.filename)}`);
     }
+    // extras (.deb) are never offered by a feed, but are covered by the signed SHA256SUMS
+    assert.equal(Object.values(manifest.artifacts).some((a) => a?.filename.endsWith('.deb')), false);
+    const sums = fs.readFileSync(path.join(outDir, 'SHA256SUMS'), 'utf8');
+    assert.match(sums, /^[0-9a-f]{64} {2}artifacts\/extras\/adstratica_0\.3\.0_amd64\.deb$/m);
+    assert.equal(sums.trim().split('\n').length, 6);
 
     const tauri = buildTauriUpdaterManifest(manifest, 'https://hub.example.test', 'ufeed_x');
     assert.equal(tauri?.platforms['linux-x86_64']?.url, `${ghBase}/adstratica-desktop-0.3.0-linux-x86_64.tar.gz`);
+    // a plain binary tarball is not installable by the AppImage/deb installers: generic key only
+    assert.equal(tauri?.platforms['linux-x86_64-appimage'], undefined);
+    assert.equal(tauri?.platforms['linux-x86_64-deb'], undefined);
     const android = buildAndroidUpdateManifest(manifest, 'https://hub.example.test', kp.publicKeyBase64, 'ufeed_x');
     assert.equal(android.webBundle?.url, `${ghBase}/web-dist.zip`);
     assert.equal(android.nativeApk?.url, `${ghBase}/adstratica-0.3.0.apk`);
@@ -1006,5 +1018,47 @@ test('GitHub Releases distribution: --artifact-base-url signs flat release-asset
     );
   } finally {
     fs.rmSync(tmp.base, { recursive: true, force: true });
+  }
+});
+
+test('Startup migration: the pre-0.2.0 placeholder verification key is replaced by the official key; custom keys and env pins are kept', async () => {
+  const schema = await import('../../../apps/server/dist/modules/updates/schema.js');
+  const prevEnv = process.env.ADSTRATICA_UPDATE_PUBLIC_KEY;
+  delete process.env.ADSTRATICA_UPDATE_PUBLIC_KEY;
+  const readRow = (db: DatabaseSync) =>
+    db.prepare(`SELECT public_key_base64, cached_manifest_json, upstream_url FROM updates_config WHERE id = 1`).get() as {
+      public_key_base64: string;
+      cached_manifest_json: string | null;
+      upstream_url: string;
+    };
+  try {
+    // Legacy install still holding the placeholder key + a manifest cached under it
+    const db = new DatabaseSync(':memory:');
+    schema.initUpdatesSchema(db);
+    db.prepare(
+      `UPDATE updates_config SET public_key_base64 = ?, cached_manifest_json = '{"version":"0.1.0"}', upstream_url = 'local://releases' WHERE id = 1`,
+    ).run(` ${schema.LEGACY_PLACEHOLDER_PUBLIC_KEY_BASE64}`);
+    schema.initUpdatesSchema(db); // next startup
+    const migrated = readRow(db);
+    assert.equal(migrated.public_key_base64, schema.DEFAULT_OFFICIAL_PUBLIC_KEY_BASE64);
+    assert.equal(migrated.cached_manifest_json, null);
+    assert.equal(migrated.upstream_url, 'local://releases', 'upstream choice is never rewritten');
+    assert.equal(schema.migrateLegacyPlaceholderKey(db), false, 'idempotent');
+
+    // An operator-chosen key is left alone
+    const custom = 'A'.repeat(43) + '=';
+    db.prepare(`UPDATE updates_config SET public_key_base64 = ? WHERE id = 1`).run(custom);
+    schema.initUpdatesSchema(db);
+    assert.equal(readRow(db).public_key_base64, custom);
+
+    // Explicitly pinning the placeholder via env keeps it
+    process.env.ADSTRATICA_UPDATE_PUBLIC_KEY = schema.LEGACY_PLACEHOLDER_PUBLIC_KEY_BASE64;
+    db.prepare(`UPDATE updates_config SET public_key_base64 = ? WHERE id = 1`).run(schema.LEGACY_PLACEHOLDER_PUBLIC_KEY_BASE64);
+    schema.initUpdatesSchema(db);
+    assert.equal(readRow(db).public_key_base64, schema.LEGACY_PLACEHOLDER_PUBLIC_KEY_BASE64);
+    db.close();
+  } finally {
+    if (prevEnv === undefined) delete process.env.ADSTRATICA_UPDATE_PUBLIC_KEY;
+    else process.env.ADSTRATICA_UPDATE_PUBLIC_KEY = prevEnv;
   }
 });

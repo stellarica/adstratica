@@ -17,7 +17,7 @@ MIN_ANDROID_VERSION_CODE="1"
 SKIP_DESKTOP=0
 SKIP_ANDROID=0
 SKIP_FIREFOX=0
-BUNDLE_DESKTOP=0
+BUNDLE_DESKTOP=1
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -74,7 +74,13 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --bundle-desktop)
+      # default since 0.2.2 (kept for compatibility)
       BUNDLE_DESKTOP=1
+      shift
+      ;;
+    --no-bundle-desktop)
+      # raw binary tarball only: NOT installable by the Tauri updater (testing only)
+      BUNDLE_DESKTOP=0
       shift
       ;;
     *)
@@ -129,11 +135,17 @@ if [[ -z "${SIGNING_KEY}" ]]; then
   fi
 fi
 
+# Start every release from empty artifact folders: the manifest signer picks the first matching file
+# per folder, so a stale artifact from a previous version must never be left behind.
+for sub in server desktop android firefox extras; do
+  rm -rf "${OUT_DIR:?}/artifacts/${sub}"
+done
 mkdir -p \
   "${OUT_DIR}/artifacts/server" \
   "${OUT_DIR}/artifacts/desktop" \
   "${OUT_DIR}/artifacts/android" \
-  "${OUT_DIR}/artifacts/firefox"
+  "${OUT_DIR}/artifacts/firefox" \
+  "${OUT_DIR}/artifacts/extras"
 
 echo "==> [2/6] Packaging Android Live Web Bundle (web-dist.zip) and Server + Copilot archive..."
 python3 - "${REPO_ROOT}/apps/web/dist" "${OUT_DIR}/artifacts/android/web-dist.zip" <<'PY'
@@ -202,29 +214,33 @@ fi
 
 if [[ "${SKIP_DESKTOP}" -eq 0 ]]; then
   echo "==> [4/6] Building Linux Tauri v2 Desktop target..."
+  BUNDLE_ROOT="${REPO_ROOT}/apps/desktop/src-tauri/target/release/bundle"
+  BIN_CANDIDATE="${REPO_ROOT}/apps/desktop/src-tauri/target/release/adstratica-desktop"
   if [[ "${BUNDLE_DESKTOP}" -eq 1 ]]; then
-    pnpm --filter @adstratica/desktop build:bundle
+    # AppImage = the artifact the Tauri updater installs on Linux; .deb = extra download (not in the
+    # signed manifest, so .deb installs are never offered an AppImage). NO_STRIP: linuxdeploy's
+    # bundled strip cannot handle the .relr.dyn sections of current distro libraries.
+    rm -rf "${BUNDLE_ROOT}/appimage" "${BUNDLE_ROOT}/deb"
+    NO_STRIP=true pnpm --filter @adstratica/desktop exec tauri build --bundles appimage,deb
+
+    APPIMAGE_CANDIDATE="$(find "${BUNDLE_ROOT}/appimage" -maxdepth 1 -type f -name "*_${VERSION}_*.AppImage" 2>/dev/null | head -n 1 || true)"
+    DEB_CANDIDATE="$(find "${BUNDLE_ROOT}/deb" -maxdepth 1 -type f -name "*_${VERSION}_*.deb" 2>/dev/null | head -n 1 || true)"
+    if [[ -z "${APPIMAGE_CANDIDATE}" ]]; then
+      echo "[ERROR] Tauri bundling did not produce a v${VERSION} AppImage under ${BUNDLE_ROOT}/appimage" >&2
+      exit 1
+    fi
+    cp -f "${APPIMAGE_CANDIDATE}" "${OUT_DIR}/artifacts/desktop/adstratica_${VERSION}_amd64.AppImage"
+    if [[ -n "${DEB_CANDIDATE}" ]]; then
+      cp -f "${DEB_CANDIDATE}" "${OUT_DIR}/artifacts/extras/adstratica_${VERSION}_amd64.deb"
+    fi
   else
     pnpm --filter @adstratica/desktop build
-  fi
-
-  APPIMAGE_CANDIDATE="$(find "${REPO_ROOT}/apps/desktop/src-tauri/target/release/bundle" -maxdepth 3 -type f -name "*.AppImage" 2>/dev/null | head -n 1 || true)"
-  DEB_CANDIDATE="$(find "${REPO_ROOT}/apps/desktop/src-tauri/target/release/bundle" -maxdepth 3 -type f -name "*.deb" 2>/dev/null | head -n 1 || true)"
-  BIN_CANDIDATE="${REPO_ROOT}/apps/desktop/src-tauri/target/release/adstratica-desktop"
-  if [[ ! -f "${BIN_CANDIDATE}" && -f "${REPO_ROOT}/apps/desktop/src-tauri/target/release/adstratica" ]]; then
-    BIN_CANDIDATE="${REPO_ROOT}/apps/desktop/src-tauri/target/release/adstratica"
-  fi
-
-  if [[ -n "${APPIMAGE_CANDIDATE}" && -f "${APPIMAGE_CANDIDATE}" ]]; then
-    cp -f "${APPIMAGE_CANDIDATE}" "${OUT_DIR}/artifacts/desktop/adstratica_${VERSION}_amd64.AppImage"
-  elif [[ -n "${DEB_CANDIDATE}" && -f "${DEB_CANDIDATE}" ]]; then
-    cp -f "${DEB_CANDIDATE}" "${OUT_DIR}/artifacts/desktop/adstratica_${VERSION}_amd64.deb"
-  elif [[ -f "${BIN_CANDIDATE}" ]]; then
+    if [[ ! -f "${BIN_CANDIDATE}" ]]; then
+      echo "[ERROR] Tauri desktop build completed without producing ${BIN_CANDIDATE}" >&2
+      exit 1
+    fi
     tar -czf "${OUT_DIR}/artifacts/desktop/adstratica-desktop-${VERSION}-linux-x86_64.tar.gz" \
       -C "$(dirname "${BIN_CANDIDATE}")" "$(basename "${BIN_CANDIDATE}")"
-  else
-    echo "[ERROR] Tauri desktop build completed without producing an expected binary" >&2
-    exit 1
   fi
 else
   echo "==> [4/6] Skipping Linux Desktop (--skip-desktop)"

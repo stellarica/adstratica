@@ -565,12 +565,21 @@ export function buildTauriUpdaterManifest(
   const url = buildArtifactServeUrl(baseOrigin, 'desktop', desktopArt, feedToken);
   const platformKey = desktopArt.platform || 'linux-x86_64';
 
-  const platforms: TauriUpdaterManifest['platforms'] = {
-    [platformKey]: { signature, url },
-  };
-  if (platformKey === 'linux-x86_64') {
-    platforms['linux-x86_64-appimage'] = { signature, url };
+  // tauri-plugin-updater looks up `<target>-<installer>` (appimage/deb/rpm) before `<target>`, and
+  // installs whatever it downloads with that installer: only advertise the file under the keys that
+  // can actually install it (a .deb must never reach an AppImage client, or vice versa).
+  const platforms: TauriUpdaterManifest['platforms'] = {};
+  const lowerName = path.posix.basename(desktopArt.filename || '').toLowerCase();
+  if (platformKey === 'linux-x86_64' && lowerName.endsWith('.deb')) {
     platforms['linux-x86_64-deb'] = { signature, url };
+  } else {
+    platforms[platformKey] = { signature, url };
+    if (
+      platformKey === 'linux-x86_64' &&
+      (lowerName.endsWith('.appimage') || lowerName.endsWith('.appimage.tar.gz'))
+    ) {
+      platforms['linux-x86_64-appimage'] = { signature, url };
+    }
   }
 
   return {

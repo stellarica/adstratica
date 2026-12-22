@@ -227,6 +227,19 @@ export function runReleaseSignerCli(argv: string[]): void {
       signAndRegister('firefox_extension', 'firefox', fxFile);
     }
 
+    // 6. Extra downloads (e.g. the .deb): not offered by any update feed, but covered by the signed
+    // SHA256SUMS so manual downloads can be verified too.
+    const extrasDir = path.join(artifactsRoot, 'extras');
+    if (fs.existsSync(extrasDir)) {
+      for (const name of fs.readdirSync(extrasDir).sort()) {
+        const extraPath = path.join(extrasDir, name);
+        if (!fs.statSync(extraPath).isFile() || /\.(sha256|sig)$/.test(name)) continue;
+        const sha256 = computeFileSha256Hex(extraPath);
+        fs.writeFileSync(`${extraPath}.sha256`, `${sha256}  ${name}\n`, 'utf8');
+        sha256Lines.push(`${sha256}  artifacts/extras/${name}`);
+      }
+    }
+
     const publishedAt = new Date().toISOString();
     const signedManifest: ReleaseManifest = signReleaseManifest(
       {

@@ -184,7 +184,7 @@ pnpm --filter @adstratica/discord-app build
 
 ### 7. Build & Sign Cross-Platform OTA Release Bundle
 
-`scripts/release-build.sh` builds all enabled targets (`server + copilot` tarball, Android `web-dist.zip` + `.apk`, Linux Tauri desktop binary/AppImage, and Firefox `.xpi`), writes `SHA256SUMS`, and signs Ed25519 manifests into `releases/<channel>/`:
+`scripts/release-build.sh` builds all enabled targets (`server + copilot` tarball, Android `web-dist.zip` + `.apk`, Linux Tauri desktop AppImage (+ `.deb`), and Firefox `.xpi`), writes `SHA256SUMS`, and signs Ed25519 manifests into `releases/<channel>/`. Each run starts from empty `releases/<channel>/artifacts/*` folders so no stale artifact from an older version can be signed:
 
 ```bash
 # 1. Generate a long-lived Ed25519 release signing keypair (keep ed25519.key offline/private!)
@@ -202,7 +202,9 @@ node apps/server/dist/modules/updates/releaseSignerCli.js keygen --out-dir "$HOM
 
 To distribute through GitHub Releases, add `--artifact-base-url "https://github.com/<owner>/<repo>/releases/download/v<version>"` (or `ADSTRATICA_ARTIFACT_BASE_URL`): artifact URLs in the signed manifests then point at the release assets, and every server/client feed hands those URLs to updaters unchanged. Upload all files under `releases/<channel>/` (artifacts, their `.sig`/`.sha256`/`.tauri.sig`, `release-manifest.json`, `SHA256SUMS`, `SHA256SUMS.sig`) as flat release assets.
 
-Useful flags: `--version <semver>`, `--out-dir <dir>`, `--release-notes <text>`, `--android-version-code <n>`, `--artifact-base-url <https-url>`, `--skip-desktop`, `--skip-android`, `--skip-firefox`, `--bundle-desktop`.
+Useful flags: `--version <semver>`, `--out-dir <dir>`, `--release-notes <text>`, `--android-version-code <n>`, `--artifact-base-url <https-url>`, `--skip-desktop`, `--skip-android`, `--skip-firefox`, `--no-bundle-desktop`.
+
+Linux desktop: the AppImage is the signed desktop artifact (the only Linux package `tauri-plugin-updater` can replace in place; the Tauri feed advertises it under `linux-x86_64` and `linux-x86_64-appimage`). The `.deb` goes to `artifacts/extras/`: it is covered by `SHA256SUMS` but never offered by an update feed. `--no-bundle-desktop` ships only a raw binary tarball, which the updater cannot install (testing only).
 
 Verify staged checksums and signatures at any time:
 

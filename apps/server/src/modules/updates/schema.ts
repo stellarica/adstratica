@@ -17,6 +17,12 @@ export const DEFAULT_OFFICIAL_PUBLIC_KEY_BASE64 =
 export const DEFAULT_UPSTREAM_SOURCE_URL =
   'https://github.com/stellarica/adstratica/releases/latest/download/release-manifest.json';
 
+/**
+ * Development placeholder key embedded in pre-0.2.0 builds. No official release is signed with it,
+ * so installs that still hold it are migrated to the official key on startup.
+ */
+export const LEGACY_PLACEHOLDER_PUBLIC_KEY_BASE64 = 'uabfPg/yk9tIuaQqsZT6l8oDs0T3I31N0hBzpqlu9vw=';
+
 export function initUpdatesSchema(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS updates_config (
@@ -69,5 +75,25 @@ export function initUpdatesSchema(db: DatabaseSync): void {
       feedSecretHex,
       now,
     );
+  } else {
+    migrateLegacyPlaceholderKey(db);
   }
+}
+
+/**
+ * Replace the pre-0.2.0 placeholder verification key with the official one, unless the operator
+ * explicitly pins the placeholder via ADSTRATICA_UPDATE_PUBLIC_KEY. The cached manifest was
+ * verified against the old key, so it is dropped too. Returns true when a row was migrated.
+ */
+export function migrateLegacyPlaceholderKey(db: DatabaseSync): boolean {
+  const envPubKey = process.env.ADSTRATICA_UPDATE_PUBLIC_KEY?.trim();
+  if (envPubKey === LEGACY_PLACEHOLDER_PUBLIC_KEY_BASE64) return false;
+  const res = db
+    .prepare(
+      `UPDATE updates_config
+          SET public_key_base64 = ?, cached_manifest_json = NULL, updated_at_ms = ?
+        WHERE id = 1 AND TRIM(public_key_base64) = ?`,
+    )
+    .run(envPubKey || DEFAULT_OFFICIAL_PUBLIC_KEY_BASE64, Date.now(), LEGACY_PLACEHOLDER_PUBLIC_KEY_BASE64);
+  return Number(res.changes) > 0;
 }
