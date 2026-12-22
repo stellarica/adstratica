@@ -1215,10 +1215,15 @@ export class UpdatesService {
     req?: UpdateCheckRequest,
     baseOrigin?: string,
   ): Promise<UpdateStatusResponse> {
-    if (req?.channel !== undefined || req?.upstreamUrl !== undefined) {
+    if (
+      req?.channel !== undefined ||
+      req?.upstreamUrl !== undefined ||
+      req?.publicKeyBase64 !== undefined
+    ) {
       await this.updateConfig({
         ...(req.channel !== undefined ? { channel: req.channel } : {}),
         ...(req.upstreamUrl !== undefined ? { upstreamUrl: req.upstreamUrl } : {}),
+        ...(req.publicKeyBase64 !== undefined ? { publicKeyBase64: req.publicKeyBase64 } : {}),
       });
     }
 

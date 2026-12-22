@@ -195,6 +195,8 @@ export interface UpdateConfigPatchRequest {
 export interface UpdateCheckRequest {
   channel?: UpdateChannel;
   upstreamUrl?: string;
+  /** Saved before checking, like channel/upstreamUrl, so a key typed into Settings is never dropped. */
+  publicKeyBase64?: string;
 }
 
 export interface ServerApplyRequest {

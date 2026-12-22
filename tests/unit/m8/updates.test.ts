@@ -396,29 +396,39 @@ test('Manifest Generators & Authenticated Feed Endpoints: serves signed Tauri v2
     const ownerToken = setupRes.json().token as string;
     const authHeaders = { authorization: `Bearer ${ownerToken}` };
 
+    // Configure upstream only; the server still holds the default (placeholder) verification key
     const cfgRes = await ctx.app.inject({
       method: 'PUT',
       url: '/api/v1/updates/config',
       headers: authHeaders,
-      payload: {
-        channel: 'stable',
-        upstreamUrl: 'local://releases',
-        publicKeyBase64: kp.publicKeyBase64,
-      },
+      payload: { channel: 'stable', upstreamUrl: 'local://releases' },
     });
     assert.equal(cfgRes.statusCode, 200);
+    assert.notEqual(cfgRes.json().publicKeyBase64, kp.publicKeyBase64);
 
-    // 3. Run POST /api/v1/updates/check -> detects signed v0.2.0
-    const checkRes = await ctx.app.inject({
+    // Check with the wrong key rejects the manifest
+    const wrongKeyCheck = await ctx.app.inject({
       method: 'POST',
       url: '/api/v1/updates/check',
       headers: authHeaders,
       payload: {},
     });
+    assert.notEqual(wrongKeyCheck.statusCode, 200);
+    assert.match(wrongKeyCheck.body, /INVALID_SIGNATURE/);
+
+    // 3. Regression: a key sent with POST /check (Settings "Check" with an edited key) is saved
+    //    before verifying, not silently dropped -> detects signed v0.2.0
+    const checkRes = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/updates/check',
+      headers: authHeaders,
+      payload: { channel: 'stable', upstreamUrl: 'local://releases', publicKeyBase64: kp.publicKeyBase64 },
+    });
     assert.equal(checkRes.statusCode, 200);
     const checkBody = checkRes.json() as UpdateStatusResponse;
     assert.equal(checkBody.updateAvailable, true);
     assert.equal(checkBody.latestVersion, '0.2.0');
+    assert.equal(checkBody.publicKeyBase64, kp.publicKeyBase64);
     assert.ok(checkBody.feedToken.startsWith('ufeed_'));
     const feedToken = checkBody.feedToken;
 

@@ -129,11 +129,16 @@ export function UpdatesSettingsPanel() {
     setError(null);
     setMessage(null);
     try {
+      const keyEdited =
+        showKeyEditor && pubKeyInput.trim() !== '' && pubKeyInput.trim() !== status?.publicKeyBase64;
       const checked = await updatesApi.check({
         channel: channelInput,
         upstreamUrl: upstreamInput,
+        // Check also saves the form; include a key typed into the editor so it is not silently dropped
+        ...(keyEdited ? { publicKeyBase64: pubKeyInput.trim() } : {}),
       });
       setStatus(checked);
+      setPubKeyInput(checked.publicKeyBase64);
 
       let nextDesktop: DesktopUpdateCheckDto | null = desktopCheck;
       if (inTauri && desktopUpdater.isSupported()) {

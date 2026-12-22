@@ -25,6 +25,7 @@ const configPatchSchema = z.object({
 const checkRequestSchema = z.object({
   channel: channelSchema.optional(),
   upstreamUrl: z.string().trim().min(1).optional(),
+  publicKeyBase64: z.string().trim().min(1).optional(),
 });
 
 const serverApplySchema = z.object({
