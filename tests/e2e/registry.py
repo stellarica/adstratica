@@ -674,8 +674,8 @@ TEST_CATALOG: tuple[TestCaseMeta, ...] = (
        "POST /updates/server/apply without confirm=true or createBackup=true returns 400."),
     _m("F22-T2-04", 2, "F22", "Scoped Feed Token Isolation & SemVer Channel Gating", "HTTP",
        "ufeed_ token cannot access owner /server/apply (401); stable channel ignores beta pre-releases."),
-    _m("F22-T2-05", 2, "F22", "Unauthenticated Updates Admin & Feed Endpoints Return 401", "HTTP",
-       "Unauthenticated calls to /updates/status, /check, /feeds/*, and /artifacts/* return 401."),
+    _m("F22-T2-05", 2, "F22", "Updates Admin Endpoints Require Auth; Feeds & Artifacts Are Public", "HTTP",
+       "Unauthenticated /updates/status, /check, /server/apply, /history return 401; /feeds/* and /artifacts/* do not."),
 
     # =========================================================================
     # Tier 3 Additions: Cross-Feature v0.2 Combinations (T3-17..T3-20)

@@ -70,7 +70,7 @@ This guide covers system prerequisites, environment variables, building every ta
 | `ADSTRATICA_WHISPER_URL` / `WHISPER_SERVER_URL` | *(auto)* | External `whisper-server` base URL if not managed by the daemon. |
 | `ADSTRATICA_AGY_BIN` | `~/.local/bin/agy` | Path to the `agy` CLI executable. |
 | `ADSTRATICA_RELEASES_DIR` | `<ADSTRATICA_DATA_DIR>/releases` | Local directory backing `local://releases` OTA checks and artifact downloads. |
-| `ADSTRATICA_UPDATE_UPSTREAM_URL` | `local://releases` | Default upstream release source stored on first run (editable in **Settings → Updates**). |
+| `ADSTRATICA_UPDATE_UPSTREAM_URL` | `https://github.com/stellarica/adstratica/releases/latest/download/release-manifest.json` | Default upstream release source stored on first run (editable in **Settings → Updates**). Use `local://releases` to serve releases staged under `ADSTRATICA_RELEASES_DIR`. |
 | `ADSTRATICA_UPDATE_PUBLIC_KEY` | *(built-in key)* | Default base64 Ed25519 public key used to verify OTA manifests and archives. |
 | `ADSTRATICA_SIGNING_PRIVATE_KEY` | *(unset)* | Used by `scripts/release-build.sh` and `releaseSignerCli.js manifest` to sign releases. |
 | `ADSTRATICA_OTA_APPLY_SCRIPT` | `scripts/ota-apply.sh` | Path to the server self-update/rollback script invoked by `POST /api/v1/updates/server/apply`. |
@@ -196,7 +196,9 @@ node apps/server/dist/modules/updates/releaseSignerCli.js keygen --out-dir "$HOM
 ./scripts/release-build.sh --channel stable --ephemeral-key
 ```
 
-Useful flags: `--version <semver>`, `--out-dir <dir>`, `--release-notes <text>`, `--android-version-code <n>`, `--skip-desktop`, `--skip-android`, `--skip-firefox`, `--bundle-desktop`.
+To distribute through GitHub Releases, add `--artifact-base-url "https://github.com/<owner>/<repo>/releases/download/v<version>"` (or `ADSTRATICA_ARTIFACT_BASE_URL`): artifact URLs in the signed manifests then point at the release assets, and every server/client feed hands those URLs to updaters unchanged. Upload all files under `releases/<channel>/` (artifacts, their `.sig`/`.sha256`/`.tauri.sig`, `release-manifest.json`, `SHA256SUMS`, `SHA256SUMS.sig`) as flat release assets.
+
+Useful flags: `--version <semver>`, `--out-dir <dir>`, `--release-notes <text>`, `--android-version-code <n>`, `--artifact-base-url <https-url>`, `--skip-desktop`, `--skip-android`, `--skip-firefox`, `--bundle-desktop`.
 
 Verify staged checksums and signatures at any time:
 
@@ -345,12 +347,12 @@ journalctl --user -u adstratica-server.service -f
 
 ### 4. Staging & Applying Signed OTA Updates
 
-1. Copy the contents of `releases/stable/` (from `scripts/release-build.sh`) into `~/Adstratica/data/releases/` (or host them behind an HTTPS endpoint configured via `ADSTRATICA_UPDATE_UPSTREAM_URL` / **Settings → Updates**).
+1. By default the server checks the latest GitHub release (`ADSTRATICA_UPDATE_UPSTREAM_URL`). To serve a release yourself instead, set the upstream to `local://releases` and copy `releases/stable/` so it lands at `~/Adstratica/data/releases/stable/` (the server looks for `<ADSTRATICA_RELEASES_DIR>/<channel>/release-manifest.json` and `<channel>/artifacts/<platform>/<file>`).
 2. Check for updates via **Settings → Updates** (or `POST /api/v1/updates/check`).
 3. Apply a server + Copilot update via **Settings → Updates** (or `POST /api/v1/updates/server/apply` with `{ "confirm": true }`), or run `scripts/ota-apply.sh` directly:
    ```bash
    ./scripts/ota-apply.sh \
-     --archive ~/Adstratica/data/releases/artifacts/server/adstratica-server-0.1.0.tar.gz \
+     --archive ~/Adstratica/data/releases/stable/artifacts/server/adstratica-server-0.2.0.tar.gz \
      --public-key "$HOME/.config/adstratica-release-keys/ed25519.pub" \
      --copilot-sync-dir "$HOME/.local/share/ttrpg-copilot"
    ```
@@ -358,7 +360,7 @@ journalctl --user -u adstratica-server.service -f
    - `0` — signature/SHA-256 verified, SQLite backed up via `VACUUM INTO`, deployed atomically, and health checks passed.
    - `22` — rejected **before** modifying disk (bad signature, SHA-256 mismatch, missing key, or unsafe tar path/symlink).
    - `75` — restart or health check failed; previous release, Copilot directory, and SQLite snapshot were automatically restored.
-4. For Linux Tauri, Android Capacitor, and Firefox clients, mint a feed token (`POST /api/v1/updates/feed-token` or **Settings → Updates**) so updaters can poll `/api/v1/updates/feeds/*` securely over HTTPS without storing your owner password.
+4. Linux Tauri, Android Capacitor, and Firefox clients poll the public `/api/v1/updates/feeds/*` endpoints; no credentials are needed, and every downloaded artifact is signature-verified before install.
 
 ---
 
@@ -380,7 +382,7 @@ journalctl --user -u adstratica-server.service -f
 4. **Public Share Isolation:**
    - Mind Space public links are served exclusively under `/api/v1/public/shares/:slug` (and the SPA hash route `#/share/:slug`).
    - They use an isolated `RateLimiter` for burst limits and passphrase lockouts, and strip any private layers, unshared notes, or disabled card types (Calendar Cards, IT Diagrams, Manim snapshots, floating Z-notes) server-side.
-   - Do **not** grant unauthenticated Cloudflare Access bypasses to `/api/v1/*` generally; if using Cloudflare Access in front of Adstratica, only bypass `/api/v1/public/shares/*` (and optionally `/api/v1/updates/feeds/*` + `/api/v1/updates/artifacts/*`, which remain protected by signed `ufeed_...` tokens).
+   - Do **not** grant unauthenticated Cloudflare Access bypasses to `/api/v1/*` generally; if using Cloudflare Access in front of Adstratica, only bypass `/api/v1/public/shares/*` and `/api/v1/updates/feeds/*` + `/api/v1/updates/artifacts/*`, which are public by design: they only serve signed release metadata and artifacts, and the Firefox `update_url` baked into AMO-signed builds cannot carry a token.
 5. **Client Connections:** Native Linux (Tauri), Android (Capacitor), and the Firefox WebExtension can point directly to `https://adstratica.example.com` using your owner credentials + TOTP code (or a scoped pairing/feed token).
 
 ---

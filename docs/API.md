@@ -30,7 +30,7 @@ Adstratica exposes a versioned JSON REST API (plus WebSocket and Server-Sent Eve
 - **Default JSON Body Limit:** 5 MiB (`5 * 1024 * 1024` bytes) on the Fastify server.
 - **Authentication:**
   - **Public endpoints** (no token required): `GET /api/v1/health`, `GET /api/v1/auth/status`, `POST /api/v1/auth/setup`, `POST /api/v1/auth/login`, and read-only shared layer routes `GET /api/v1/public/shares/:slug` / `POST /api/v1/public/shares/:slug/unlock`.
-  - **OTA feed endpoints** (`/api/v1/updates/feeds/*`, `/api/v1/updates/artifacts/:platform/:filename`): accept either an owner session token (`ads_...`) or a time-bounded HMAC-SHA256 feed token (`ufeed_...`) via `Authorization: Bearer`, `X-Update-Token`, or `?token=`.
+  - **OTA feed endpoints** (`/api/v1/updates/feeds/*`, `/api/v1/updates/artifacts/:platform/:filename`): **public**. Every artifact is SHA-256 + Ed25519 signed and verified by clients before install. An optional owner session token (`ads_...`) or feed token (`ufeed_...`) via `Authorization: Bearer`, `X-Update-Token`, or `?token=` is propagated into locally served artifact URLs; missing, expired or invalid tokens are treated as anonymous, never rejected.
   - **All other `/api/v1/*` endpoints** require an owner session bearer token issued by `/auth/setup`, `/auth/login`, or `/discord/pairing-token`:
     ```http
     Authorization: Bearer ads_<base64url-token>
@@ -480,9 +480,9 @@ Prefix: `/api/v1/updates`. Manages Ed25519-signed release manifests, SHA-256 ver
 | `GET` | `/api/v1/updates/history?limit=50` | Lists update check/apply/rollback audit records. |
 | `POST` | `/api/v1/updates/feed-token` | Issues a time-bounded HMAC-SHA256 feed token (`ttlHours`, 1–2160, default 168) for native updater clients. |
 
-### Client Feed & Artifact Endpoints (Owner Bearer OR Feed Token `ufeed_...`)
+### Client Feed & Artifact Endpoints (Public)
 
-Accepts `Authorization: Bearer <token>`, `X-Update-Token: <token>`, or `?token=<token>`.
+No authentication required. An optional token (`Authorization: Bearer <token>`, `X-Update-Token: <token>`, or `?token=<token>`) is honoured if valid. When the signed release manifest points at external artifact URLs (e.g. GitHub Releases), feeds pass those URLs through unchanged so clients download directly from there.
 
 | Method | Path | Description |
 |---|---|---|

@@ -9,6 +9,7 @@ CHANNEL="${ADSTRATICA_RELEASE_CHANNEL:-stable}"
 OUT_DIR=""
 BASE_URL="${ADSTRATICA_PUBLIC_URL:-https://adstratica.stellarica.local}"
 SIGNING_KEY="${ADSTRATICA_SIGNING_PRIVATE_KEY:-}"
+ARTIFACT_BASE_URL="${ADSTRATICA_ARTIFACT_BASE_URL:-}"
 EPHEMERAL_KEY=0
 RELEASE_NOTES=""
 ANDROID_VERSION_CODE=""
@@ -38,6 +39,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --signing-key)
       SIGNING_KEY="$2"
+      shift 2
+      ;;
+    --artifact-base-url)
+      ARTIFACT_BASE_URL="$2"
       shift 2
       ;;
     --ephemeral-key)
@@ -249,6 +254,7 @@ node apps/server/dist/modules/updates/releaseSignerCli.js manifest \
   --channel "${CHANNEL}" \
   --signing-key "${SIGNING_KEY}" \
   --base-url "${BASE_URL}" \
+  ${ARTIFACT_BASE_URL:+--artifact-base-url "${ARTIFACT_BASE_URL}"} \
   --release-notes "${RELEASE_NOTES}" \
   --android-version-code "${ANDROID_VERSION_CODE}" \
   --min-android-version-code "${MIN_ANDROID_VERSION_CODE}"

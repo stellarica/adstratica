@@ -101,6 +101,15 @@ export function runReleaseSignerCli(argv: string[]): void {
       /\/+$/,
       '',
     );
+    // Optional flat download location for artifacts (e.g. a GitHub release:
+    // https://github.com/<owner>/<repo>/releases/download/v<version>). When set, artifact URLs point
+    // there directly instead of at this server's /api/v1/updates/artifacts/<platform>/ route.
+    const rawArtifactBaseUrl =
+      getArg(rest, '--artifact-base-url') ?? process.env.ADSTRATICA_ARTIFACT_BASE_URL ?? '';
+    const artifactBaseUrl = rawArtifactBaseUrl.trim().replace(/\/+$/, '');
+    if (artifactBaseUrl && !/^https:\/\//i.test(artifactBaseUrl)) {
+      throw new Error('--artifact-base-url must be an https:// URL');
+    }
     const releaseNotes =
       getArg(rest, '--release-notes') ?? `Adstratica v${version ?? '0.1.0'} full-stack OTA release.`;
     const androidVersionCode = Number(getArg(rest, '--android-version-code') ?? '1') || 1;
@@ -108,7 +117,7 @@ export function runReleaseSignerCli(argv: string[]): void {
 
     if (!outDir || !version || !rawKey) {
       throw new Error(
-        'Usage: manifest --out-dir <dir> --version <semver> --signing-key <b64|file> [--channel stable|beta] [--base-url <url>]',
+        'Usage: manifest --out-dir <dir> --version <semver> --signing-key <b64|file> [--channel stable|beta] [--base-url <url>] [--artifact-base-url <https-url>]',
       );
     }
     const channel: UpdateChannel = rawChannel === 'beta' ? 'beta' : 'stable';
@@ -144,7 +153,9 @@ export function runReleaseSignerCli(argv: string[]): void {
         target,
         version,
         filename,
-        url: `${baseUrl}/api/v1/updates/artifacts/${platformFolder}/${encodeURIComponent(filename)}`,
+        url: artifactBaseUrl
+          ? `${artifactBaseUrl}/${encodeURIComponent(filename)}`
+          : `${baseUrl}/api/v1/updates/artifacts/${platformFolder}/${encodeURIComponent(filename)}`,
         sha256,
         sizeBytes: buf.length,
         ed25519Signature,

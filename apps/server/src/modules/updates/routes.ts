@@ -109,8 +109,14 @@ function extractAuthorizedFeedToken(
 }
 
 /**
- * Registers client updater manifest & artifact feed routes gated by either owner session auth
- * or a time-bounded HMAC-SHA256 signed feed token (`ufeed_...`).
+ * Registers public client updater manifest & artifact feed routes.
+ *
+ * Feeds and artifacts are public: every artifact is SHA-256 + Ed25519 signed and clients verify
+ * signatures before installing, and the Firefox `update_url` baked into AMO-signed builds cannot
+ * carry a per-user token. A valid owner session or feed token (`ufeed_...`) is still honoured and
+ * propagated into locally served artifact URLs; a missing, expired or invalid token is treated as
+ * anonymous rather than rejected, so clients holding stale tokens keep receiving updates.
+ * Owner administration endpoints (`updatesRoutes`) remain authenticated.
  */
 export async function registerUpdateFeedRoutes(
   app: FastifyInstance,
@@ -122,15 +128,9 @@ export async function registerUpdateFeedRoutes(
     async (feedApp) => {
       const feedTokensByReq = new WeakMap<FastifyRequest, string>();
 
-      feedApp.addHook('preHandler', async (request, reply) => {
+      feedApp.addHook('preHandler', async (request) => {
         const check = extractAuthorizedFeedToken(request, db, updatesService);
-        if (!check.authorized) {
-          return reply.code(401).send({
-            error: 'Authentication required',
-            code: 'UNAUTHORIZED',
-          });
-        }
-        if (check.feedToken) {
+        if (check.authorized && check.feedToken) {
           feedTokensByReq.set(request, check.feedToken);
         }
       });

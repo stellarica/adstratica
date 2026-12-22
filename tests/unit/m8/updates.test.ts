@@ -359,20 +359,27 @@ test('Manifest Generators & Authenticated Feed Endpoints: serves signed Tauri v2
   });
 
   try {
-    // 1. All owner & feed endpoints reject unauthenticated requests with 401
+    // 1. Owner admin endpoints reject unauthenticated requests with 401
     for (const ep of [
       { method: 'GET' as const, url: '/api/v1/updates/status' },
       { method: 'POST' as const, url: '/api/v1/updates/check' },
       { method: 'POST' as const, url: '/api/v1/updates/server/apply' },
       { method: 'GET' as const, url: '/api/v1/updates/history' },
-      { method: 'GET' as const, url: '/api/v1/updates/feeds/tauri' },
-      { method: 'GET' as const, url: '/api/v1/updates/feeds/tauri/linux/x86_64/0.1.0' },
-      { method: 'GET' as const, url: '/api/v1/updates/feeds/android' },
-      { method: 'GET' as const, url: '/api/v1/updates/feeds/firefox/updates.json' },
-      { method: 'GET' as const, url: '/api/v1/updates/artifacts/android/web-dist.zip' },
     ]) {
       const unauth = await ctx.app.inject({ method: ep.method, url: ep.url });
       assert.equal(unauth.statusCode, 401, `Expected 401 on ${ep.method} ${ep.url}`);
+    }
+
+    // 1b. Client feeds & artifacts are public (signed artifacts; AMO-signed update_url has no token)
+    for (const url of [
+      '/api/v1/updates/feeds/tauri',
+      '/api/v1/updates/feeds/tauri/linux/x86_64/0.1.0',
+      '/api/v1/updates/feeds/android',
+      '/api/v1/updates/feeds/firefox/updates.json',
+      '/api/v1/updates/artifacts/android/web-dist.zip',
+    ]) {
+      const anon = await ctx.app.inject({ method: 'GET', url });
+      assert.notEqual(anon.statusCode, 401, `Expected public access on GET ${url}`);
     }
 
     // 2. Setup owner account & configure public key
@@ -424,13 +431,15 @@ test('Manifest Generators & Authenticated Feed Endpoints: serves signed Tauri v2
     });
     assert.equal(feedOnOwner.statusCode, 401);
 
-    // Tampered feed token MUST return 401 on feeds
+    // Tampered/expired feed tokens are treated as anonymous on public feeds (never 401),
+    // and are never echoed back into served artifact URLs
     const tamperedFeedTok = `${feedToken.slice(0, -2)}AA`;
     const badFeedRes = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/updates/feeds/android?token=${encodeURIComponent(tamperedFeedTok)}`,
     });
-    assert.equal(badFeedRes.statusCode, 401);
+    assert.notEqual(badFeedRes.statusCode, 401);
+    assert.equal(badFeedRes.body.includes(encodeURIComponent(tamperedFeedTok)), false);
 
     // 5. Tauri dynamic feed returns 200 when 0.1.0 < 0.2.0, and 204 when 0.2.0 >= 0.2.0
     const tauriNewerRes = await ctx.app.inject({
@@ -934,5 +943,58 @@ test('Gate 2 Regression: POST /updates/server/apply rejects SemVer downgrade whe
   } finally {
     await ctx.app.close();
     tmp.cleanup();
+  }
+});
+
+test('GitHub Releases distribution: --artifact-base-url signs flat release-asset URLs that every client feed passes through untouched', () => {
+  const tmp = makeTempDirs('adstratica-gh-release-test-');
+  const kp = generateEd25519KeyPair(Buffer.from('ADSTRAT1', 'ascii'));
+  const outDir = path.join(tmp.releasesDir, 'stable');
+  const files: Array<[string, string]> = [
+    ['server', 'adstratica-server-0.3.0.tar.gz'],
+    ['desktop', 'adstratica-desktop-0.3.0-linux-x86_64.tar.gz'],
+    ['android', 'web-dist.zip'],
+    ['android', 'adstratica-0.3.0.apk'],
+    ['firefox', 'adstratica-discord-bridge-0.3.0.xpi'],
+  ];
+  for (const [folder, name] of files) {
+    fs.mkdirSync(path.join(outDir, 'artifacts', folder), { recursive: true });
+    fs.writeFileSync(path.join(outDir, 'artifacts', folder, name), Buffer.from(`PAYLOAD_${name}`, 'utf8'));
+  }
+
+  const ghBase = 'https://github.com/stellarica/adstratica/releases/download/v0.3.0';
+  try {
+    runReleaseSignerCli([
+      'manifest', '--out-dir', outDir, '--version', '0.3.0', '--channel', 'stable',
+      '--signing-key', kp.privateKeyBase64, '--base-url', 'https://hub.example.test',
+      '--artifact-base-url', `${ghBase}/`, '--android-version-code', '3',
+    ]);
+    const manifest = JSON.parse(fs.readFileSync(path.join(outDir, 'release-manifest.json'), 'utf8')) as ReleaseManifest;
+    assert.equal(verifyReleaseManifest(manifest, kp.publicKeyBase64).valid, true);
+    for (const art of Object.values(manifest.artifacts)) {
+      assert.ok(art);
+      assert.equal(art.url, `${ghBase}/${encodeURIComponent(art.filename)}`);
+    }
+
+    const tauri = buildTauriUpdaterManifest(manifest, 'https://hub.example.test', 'ufeed_x');
+    assert.equal(tauri?.platforms['linux-x86_64']?.url, `${ghBase}/adstratica-desktop-0.3.0-linux-x86_64.tar.gz`);
+    const android = buildAndroidUpdateManifest(manifest, 'https://hub.example.test', kp.publicKeyBase64, 'ufeed_x');
+    assert.equal(android.webBundle?.url, `${ghBase}/web-dist.zip`);
+    assert.equal(android.nativeApk?.url, `${ghBase}/adstratica-0.3.0.apk`);
+    const firefox = buildFirefoxUpdatesManifest(manifest, 'https://hub.example.test', 'ufeed_x');
+    assert.equal(
+      firefox.addons[FIREFOX_EXTENSION_ID]!.updates[0]!.update_link,
+      `${ghBase}/adstratica-discord-bridge-0.3.0.xpi`,
+    );
+
+    assert.throws(
+      () => runReleaseSignerCli([
+        'manifest', '--out-dir', outDir, '--version', '0.3.0', '--signing-key', kp.privateKeyBase64,
+        '--artifact-base-url', 'http://insecure.example.test/dl',
+      ]),
+      /must be an https:\/\/ URL/,
+    );
+  } finally {
+    fs.rmSync(tmp.base, { recursive: true, force: true });
   }
 });

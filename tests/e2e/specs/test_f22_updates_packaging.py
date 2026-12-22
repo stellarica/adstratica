@@ -652,18 +652,22 @@ def test_f22_t2_04_scoped_feed_token_isolation_and_channel_gating(
 
 
 @pytest.mark.tier2
-def test_f22_t2_05_unauthenticated_updates_routes_return_401(
+def test_f22_t2_05_updates_admin_requires_auth_feeds_public(
     api_client: AdstraticaApiClient,
 ) -> None:
-    """F22-T2-05: Unauthenticated /updates/status, /check, /feeds/* & /artifacts/* return 401."""
+    """F22-T2-05: Updates admin endpoints return 401 unauthenticated; feeds & artifacts are public."""
     for method, path in (
         ("GET", "/api/v1/updates/status"),
         ("POST", "/api/v1/updates/check"),
         ("POST", "/api/v1/updates/server/apply"),
         ("GET", "/api/v1/updates/history"),
+    ):
+        assert api_client.request(method, path, include_auth=False).status_code == 401
+    for method, path in (
         ("GET", "/api/v1/updates/feeds/tauri"),
         ("GET", "/api/v1/updates/feeds/android"),
         ("GET", "/api/v1/updates/feeds/firefox/updates.json"),
         ("GET", "/api/v1/updates/artifacts/android/web-dist.zip"),
+        ("GET", "/api/v1/updates/feeds/android?token=ufeed_tampered.invalid"),
     ):
-        assert api_client.request(method, path, include_auth=False).status_code == 401
+        assert api_client.request(method, path, include_auth=False).status_code != 401

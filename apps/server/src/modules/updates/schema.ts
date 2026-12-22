@@ -8,7 +8,14 @@ import type { DatabaseSync } from 'node:sqlite';
 export const DEFAULT_OFFICIAL_PUBLIC_KEY_BASE64 =
   'hICogPKBvmgFcIBNjNoQaJcFzwHsNnsRK28NgoCVCmc=';
 
-export const DEFAULT_UPSTREAM_SOURCE_URL = 'local://releases';
+/**
+ * Default release source for new installs: the signed manifest attached to the latest GitHub release.
+ * GitHub redirects `releases/latest/download/<asset>` to the newest non-prerelease release.
+ * Override via ADSTRATICA_UPDATE_UPSTREAM_URL or Settings -> Updates (use `local://releases` to serve
+ * releases staged under ADSTRATICA_RELEASES_DIR instead).
+ */
+export const DEFAULT_UPSTREAM_SOURCE_URL =
+  'https://github.com/stellarica/adstratica/releases/latest/download/release-manifest.json';
 
 export function initUpdatesSchema(db: DatabaseSync): void {
   db.exec(`
