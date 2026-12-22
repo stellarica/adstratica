@@ -285,7 +285,11 @@ export async function buildServer(
       });
     }
 
-    if (serveSpa && request.method === 'GET') {
+    // Only client-side routes get the SPA shell; missing files (hashed assets, *.js, *.png, ...)
+    // must 404 so a stale or broken bundle fails loudly instead of rendering a blank page.
+    const pathname = request.url.split('?')[0] ?? '';
+    const looksLikeFile = pathname.startsWith('/assets/') || /\.[a-z0-9]{1,8}$/i.test(pathname);
+    if (serveSpa && request.method === 'GET' && !looksLikeFile) {
       const indexPath = path.join(config.webDistDir, 'index.html');
       if (fs.existsSync(indexPath)) {
         return reply.type('text/html; charset=utf-8').send(fs.readFileSync(indexPath, 'utf8'));
@@ -296,10 +300,20 @@ export async function buildServer(
 
   // Serve built web app if available
   if (fs.existsSync(config.webDistDir)) {
+    // wildcard: true resolves files per request. With `wildcard: false` @fastify/static snapshots the
+    // directory at startup, so a rebuilt or OTA-swapped web bundle (new hashed asset names) is never
+    // served and the SPA fallback answers asset requests with index.html -> blank page.
+    // Never let the static catch-all answer API-looking paths (//api, /API, /%61pi, /foo/../api):
+    // they must reach handleNotFound, which enforces auth (401 + no-store) instead of a 403/HTML.
+    app.addHook('onRequest', async (request, reply) => {
+      if (request.routeOptions.url === '/*' && isApiRequestUrl(request.url)) {
+        return handleNotFound(request, reply, false);
+      }
+    });
     await app.register(fastifyStatic, {
       root: config.webDistDir,
       prefix: '/',
-      wildcard: false,
+      wildcard: true,
     });
 
     app.setNotFoundHandler(async (request, reply) => handleNotFound(request, reply, true));
