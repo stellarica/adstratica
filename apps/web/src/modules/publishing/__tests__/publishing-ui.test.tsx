@@ -260,6 +260,97 @@ describe('Publishing & Sharing UI (Track 1)', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('renders shares on a pannable/zoomable read-only canvas that fits negative coordinates', async () => {
+    const payload: PublicSharePayloadDto = {
+      slug: 'canvas-slug',
+      title: 'Canvas Share',
+      description: '',
+      publishedAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+      layerName: 'Chaos TTRPG',
+      nodes: [
+        { id: 'a', type: 'text', x: -1900, y: -980, width: 320, height: 200, color: '#a855f7',
+          displayMode: 'inline', label: 'Far top-left', htmlContent: '<p>A</p>', zIndex: 1 },
+        { id: 'b', type: 'text', x: 1440, y: 1780, width: 320, height: 200, color: null,
+          displayMode: 'inline', label: 'Far bottom-right', htmlContent: '<p>B</p>', zIndex: 1 },
+      ],
+      edges: [
+        { id: 'e1', fromNode: 'a', fromSide: null, fromEnd: null, toNode: 'b', toSide: null,
+          toEnd: 'arrow', color: null, label: 'links to' },
+        { id: 'e2', fromNode: 'b', fromSide: null, fromEnd: null, toNode: 'a', toSide: null,
+          toEnd: 'none', color: '#94a3b8', label: null },
+      ],
+      drawings: [],
+      zNotes: [],
+      crossLayerLinks: [],
+    };
+    if (typeof window.PointerEvent === 'undefined') {
+      // jsdom lacks PointerEvent; without it fireEvent drops clientX/pointerId
+      class PointerEventPolyfill extends MouseEvent {
+        pointerId: number;
+        pointerType: string;
+        constructor(type: string, init: PointerEventInit = {}) {
+          super(type, init);
+          this.pointerId = init.pointerId ?? 1;
+          this.pointerType = init.pointerType ?? 'mouse';
+        }
+      }
+      vi.stubGlobal('PointerEvent', PointerEventPolyfill);
+    }
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse(payload));
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(800);
+
+    render(<PublicShareView slug="canvas-slug" />);
+    const canvas = await screen.findByTestId('public-share-canvas');
+    const world = screen.getByTestId('public-share-world');
+
+    // Fit-to-view: whole 3660x2960 world scaled down and translated so negative coords are visible
+    const fitZoom = Number(canvas.getAttribute('data-zoom'));
+    expect(fitZoom).toBeGreaterThan(0.1);
+    expect(fitZoom).toBeLessThan(1);
+    const [, tx, ty] = /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(world.style.transform)!.map(Number);
+    expect(tx! + -1900 * fitZoom).toBeGreaterThanOrEqual(0);
+    expect(ty! + -980 * fitZoom).toBeGreaterThanOrEqual(0);
+
+    // Cards keep their real size (no squeeze / overflow into neighbours)
+    const card = screen.getByTestId('public-share-node-a');
+    expect(card.style.height).toBe('200px');
+    expect(card.style.left).toBe('-1900px');
+
+    // Edges: arrowhead only where toEnd !== 'none', endpoints clipped to card borders
+    const arrowLine = screen.getByTestId('public-share-edge-e1').querySelector('line')!;
+    expect(arrowLine.getAttribute('marker-end')).toMatch(/^url\(#public-share-edge-arrow-\d+\)$/);
+    // centre (-1740,-880) -> (1600,1880) leaves card a through its bottom border (y = -780)
+    expect(Number(arrowLine.getAttribute('y1'))).toBeCloseTo(-780, 5);
+    expect(Number(arrowLine.getAttribute('x1'))).toBeCloseTo(-1619, 0);
+    expect(screen.getByTestId('public-share-edge-e2').querySelector('line')!.getAttribute('marker-end')).toBeNull();
+    expect(screen.getByText('links to')).toBeTruthy();
+
+    // Drag to pan
+    fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, clientX: 100, clientY: 100, pointerType: 'mouse' });
+    fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 160, clientY: 130, pointerType: 'mouse' });
+    fireEvent.pointerUp(canvas, { pointerId: 1, clientX: 160, clientY: 130, pointerType: 'mouse' });
+    const [, px, py] = /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(world.style.transform)!.map(Number);
+    expect(px! - tx!).toBeCloseTo(60, 5);
+    expect(py! - ty!).toBeCloseTo(30, 5);
+
+    // Zoom controls and fit
+    fireEvent.click(screen.getByLabelText('Zoom in'));
+    expect(Number(canvas.getAttribute('data-zoom'))).toBeGreaterThan(fitZoom);
+    fireEvent.click(screen.getByLabelText('Reset zoom to 100%'));
+    expect(Number(canvas.getAttribute('data-zoom'))).toBe(1);
+    expect(screen.getByText('100%')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('public-share-fit-btn'));
+    expect(Number(canvas.getAttribute('data-zoom'))).toBeCloseTo(fitZoom, 5);
+
+    // Ctrl+wheel zooms the canvas, never the page
+    const wheel = new WheelEvent('wheel', { deltaY: -50, ctrlKey: true, clientX: 500, clientY: 400, bubbles: true, cancelable: true });
+    canvas.dispatchEvent(wheel);
+    expect(wheel.defaultPrevented).toBe(true);
+    await waitFor(() => expect(Number(canvas.getAttribute('data-zoom'))).toBeGreaterThan(fitZoom));
+  });
+
   it('handles passphrase-protected PublicShareView unlock flow without owner auth', async () => {
     let unlocked = false;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {

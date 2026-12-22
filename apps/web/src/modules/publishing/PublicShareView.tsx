@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import DOMPurify from 'dompurify';
 import 'katex/dist/katex.min.css';
 import {
@@ -10,6 +10,7 @@ import {
   Link2,
   Lock,
   MapPin,
+  Maximize2,
   Network,
   ZoomIn,
   ZoomOut,
@@ -20,6 +21,29 @@ import type {
   PublicSharePayloadDto,
 } from '@adstratica/shared';
 import { fetchPublicShare, PublicShareApiError } from './api';
+import {
+  ReadOnlyShareCanvas,
+  rectExitPoint,
+  type CanvasRect,
+  type ReadOnlyShareCanvasHandle,
+} from './ReadOnlyShareCanvas';
+
+const DEFAULT_EDGE_COLOR = '#64748b';
+
+/** Same markdown styling as the Mind Space MarkdownLatexRenderer, plus the publish-only classes. */
+const SHARE_MARKDOWN_CLASS = [
+  'space-y-2 text-sm leading-relaxed break-words',
+  '[&_h1]:text-lg [&_h1]:font-bold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold',
+  '[&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-0.5',
+  '[&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_blockquote]:opacity-85',
+  '[&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:px-2 [&_td]:py-1',
+  '[&_a]:underline [&_a]:text-[var(--accent)] [&_hr]:my-2 [&_hr]:border-[var(--border-subtle)]',
+  '[&_code]:rounded [&_code]:bg-[var(--bg-elevated)] [&_code]:px-1 [&_code]:text-[0.85em]',
+  '[&_.wikilink]:font-medium [&_.wikilink]:text-[var(--accent)]',
+  '[&_.code-card]:rounded-lg [&_.code-card]:border [&_.code-card]:border-[var(--border-subtle)] [&_.code-card]:p-2 [&_.code-card_pre]:overflow-x-auto [&_.code-card_pre]:text-[11px]',
+  '[&_.code-lang]:mb-1 [&_.code-lang]:text-[10px] [&_.code-lang]:uppercase [&_.code-lang]:text-[var(--text-muted)]',
+  '[&_.share-omitted]:rounded-lg [&_.share-omitted]:border [&_.share-omitted]:border-dashed [&_.share-omitted]:border-[var(--border-subtle)] [&_.share-omitted]:px-3 [&_.share-omitted]:py-2 [&_.share-omitted]:text-[11px] [&_.share-omitted]:text-[var(--text-muted)]',
+].join(' ');
 
 export interface PublicShareViewProps {
   slug: string;
@@ -121,13 +145,14 @@ function PublicShareNodeCard({
         left: node.x,
         top: node.y,
         width: node.width,
-        minHeight: node.height,
+        height: node.height,
         zIndex: node.zIndex,
         backgroundColor: 'var(--bg-surface)',
         borderColor: node.color ?? 'var(--border-subtle)',
+        borderWidth: node.color ? 2 : 1,
         color: 'var(--text-primary)',
       }}
-      className="flex flex-col rounded-xl border shadow-lg"
+      className="flex flex-col overflow-hidden rounded-xl border shadow-lg"
     >
       <div
         className="flex items-center justify-between gap-2 border-b px-3 py-1.5 text-xs"
@@ -138,22 +163,30 @@ function PublicShareNodeCard({
           borderTopRightRadius: '0.75rem',
         }}
       >
-        <span className="truncate font-semibold">{node.label || node.id}</span>
-        <span
-          className="shrink-0 rounded px-1.5 py-0.5 text-[10px]"
-          style={{ color: 'var(--text-muted)' }}
-        >
-          {node.calendarCard
-            ? 'Calendar'
-            : node.diagramSvg
-              ? 'Diagram'
-              : node.manimSnapshot
-                ? 'Manim'
-                : node.displayMode}
+        <span className="flex min-w-0 items-center gap-1.5">
+          {node.color && (
+            <span
+              aria-hidden="true"
+              className="h-2 w-2 shrink-0 rounded-full"
+              style={{ backgroundColor: node.color }}
+            />
+          )}
+          <span className="truncate font-semibold">{node.label || node.id}</span>
         </span>
+        {(node.calendarCard || node.diagramSvg || node.manimSnapshot) && (
+          <span
+            className="shrink-0 rounded px-1.5 py-0.5 text-[10px]"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            {node.calendarCard ? 'Calendar' : node.diagramSvg ? 'Diagram' : 'Manim'}
+          </span>
+        )}
       </div>
 
-      <div className="flex-1 space-y-2 p-3 text-xs">
+      <div
+        data-share-scroll="1"
+        className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain p-3 text-xs"
+      >
         {node.calendarCard ? (
           <div data-testid={`public-share-calendar-${node.id}`}>
             <CalendarCardPreview card={node.calendarCard} />
@@ -198,7 +231,7 @@ function PublicShareNodeCard({
           </div>
         ) : (
           <div
-            className="prose prose-sm max-w-none break-words"
+            className={SHARE_MARKDOWN_CLASS}
             dangerouslySetInnerHTML={{ __html: safeHtml }}
           />
         )}
@@ -245,6 +278,7 @@ export function PublicShareView({ slug }: PublicShareViewProps) {
   const [passphraseInput, setPassphraseInput] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
+  const canvasRef = useRef<ReadOnlyShareCanvasHandle | null>(null);
 
   const loadShare = useCallback(
     async (passphrase?: string) => {
@@ -386,13 +420,16 @@ export function PublicShareView({ slug }: PublicShareViewProps) {
   }
 
   const nodeById = new Map(payload.nodes.map((n) => [n.id, n]));
-  const maxX = payload.nodes.reduce((m, n) => Math.max(m, n.x + n.width + 120), 1000);
-  const maxY = payload.nodes.reduce((m, n) => Math.max(m, n.y + n.height + 120), 700);
+  const edgeColors = [...new Set(payload.edges.map((e) => e.color ?? DEFAULT_EDGE_COLOR))];
+  const contentRects: CanvasRect[] = [
+    ...payload.nodes.map((n) => ({ x: n.x, y: n.y, width: n.width, height: n.height })),
+    ...payload.zNotes.map((z) => ({ x: z.x, y: z.y, width: z.width, height: z.height })),
+  ];
 
   return (
     <div
       data-testid="public-share-view"
-      className="flex min-h-screen flex-col"
+      className="flex h-[100dvh] flex-col overflow-hidden"
       style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}
     >
       <header
@@ -404,10 +441,10 @@ export function PublicShareView({ slug }: PublicShareViewProps) {
             <Globe className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
             <h1 className="truncate text-base font-semibold">{payload.title}</h1>
             <span
-              className="rounded-full border px-2 py-0.5 text-[10px] font-medium"
+              className="shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-medium"
               style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
             >
-              Read-Only · {payload.layerName}
+              Read-Only<span className="hidden sm:inline"> · {payload.layerName}</span>
             </span>
           </div>
           {payload.description && (
@@ -421,81 +458,110 @@ export function PublicShareView({ slug }: PublicShareViewProps) {
           <button
             type="button"
             aria-label="Zoom out"
-            onClick={() => setZoom((z) => Math.max(0.3, Math.round((z - 0.15) * 100) / 100))}
+            onClick={() => canvasRef.current?.zoomBy(1 / 1.2)}
             className="p-0.5"
           >
             <ZoomOut className="h-3.5 w-3.5" />
           </button>
-          <button type="button" onClick={() => setZoom(1)} className="px-1.5 text-[11px]">
+          <button
+            type="button"
+            aria-label="Reset zoom to 100%"
+            title="Reset to 100% (0)"
+            onClick={() => canvasRef.current?.resetZoom()}
+            className="min-w-[3rem] px-1.5 text-[11px] tabular-nums"
+          >
             {Math.round(zoom * 100)}%
           </button>
           <button
             type="button"
             aria-label="Zoom in"
-            onClick={() => setZoom((z) => Math.min(2.5, Math.round((z + 0.15) * 100) / 100))}
+            onClick={() => canvasRef.current?.zoomBy(1.2)}
             className="p-0.5"
           >
             <ZoomIn className="h-3.5 w-3.5" />
           </button>
+          <span className="mx-0.5 h-4 w-px" style={{ backgroundColor: 'var(--border-subtle)' }} />
+          <button
+            type="button"
+            aria-label="Fit to view"
+            title="Fit everything in view (F)"
+            data-testid="public-share-fit-btn"
+            onClick={() => canvasRef.current?.fit()}
+            className="inline-flex items-center gap-1 px-1 text-[11px]"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+            Fit
+          </button>
         </div>
       </header>
 
-      <main className="relative flex-1 overflow-auto p-4">
-        <div
-          style={{
-            position: 'relative',
-            width: maxX * zoom,
-            height: maxY * zoom,
-          }}
-        >
-          <div
-            style={{
-              position: 'absolute',
-              left: 0,
-              top: 0,
-              width: maxX,
-              height: maxY,
-              transform: `scale(${zoom})`,
-              transformOrigin: '0 0',
-            }}
-          >
+      <main className="relative flex min-h-0 flex-1 flex-col">
+        <ReadOnlyShareCanvas ref={canvasRef} contentRects={contentRects} onViewportChange={(vp) => setZoom(vp.zoom)}>
             {/* Edges */}
             <svg
               style={{
                 position: 'absolute',
                 left: 0,
                 top: 0,
-                width: maxX,
-                height: maxY,
+                width: 1,
+                height: 1,
+                overflow: 'visible',
                 pointerEvents: 'none',
+                zIndex: 0,
               }}
             >
+              <defs>
+                {edgeColors.map((color, i) => (
+                  <marker
+                    key={color}
+                    id={`public-share-edge-arrow-${i}`}
+                    viewBox="0 0 10 10"
+                    markerWidth="9"
+                    markerHeight="9"
+                    refX="9"
+                    refY="5"
+                    orient="auto-start-reverse"
+                    markerUnits="userSpaceOnUse"
+                  >
+                    <path d="M0,0 L10,5 L0,10 z" fill={color} />
+                  </marker>
+                ))}
+              </defs>
               {payload.edges.map((edge) => {
                 const from = nodeById.get(edge.fromNode);
                 const to = nodeById.get(edge.toNode);
                 if (!from || !to) return null;
-                const x1 = from.x + from.width / 2;
-                const y1 = from.y + from.height / 2;
-                const x2 = to.x + to.width / 2;
-                const y2 = to.y + to.height / 2;
-                const mx = (x1 + x2) / 2;
-                const my = (y1 + y2) / 2;
+                const fc = { x: from.x + from.width / 2, y: from.y + from.height / 2 };
+                const tc = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
+                // Stop lines at the card borders so arrowheads stay visible
+                const p1 = rectExitPoint(from, tc.x, tc.y);
+                const p2 = rectExitPoint(to, fc.x, fc.y);
+                const mx = (p1.x + p2.x) / 2;
+                const my = (p1.y + p2.y) / 2;
+                const stroke = edge.color ?? DEFAULT_EDGE_COLOR;
+                const arrow = `url(#public-share-edge-arrow-${edgeColors.indexOf(stroke)})`;
                 return (
-                  <g key={edge.id}>
+                  <g key={edge.id} data-testid={`public-share-edge-${edge.id}`}>
                     <line
-                      x1={x1}
-                      y1={y1}
-                      x2={x2}
-                      y2={y2}
-                      stroke={edge.color ?? '#64748b'}
+                      x1={p1.x}
+                      y1={p1.y}
+                      x2={p2.x}
+                      y2={p2.y}
+                      stroke={stroke}
                       strokeWidth={2}
+                      markerEnd={edge.toEnd !== 'none' ? arrow : undefined}
+                      markerStart={edge.fromEnd === 'arrow' ? arrow : undefined}
                     />
                     {edge.label && (
                       <text
                         x={mx}
                         y={my - 6}
-                        fontSize={11}
-                        fill="#94a3b8"
+                        fontSize={12}
+                        fontWeight={600}
+                        fill="#cbd5e1"
+                        stroke="var(--bg-canvas, #0f172a)"
+                        strokeWidth={4}
+                        paintOrder="stroke"
                         textAnchor="middle"
                       >
                         {edge.label}
@@ -551,7 +617,12 @@ export function PublicShareView({ slug }: PublicShareViewProps) {
                 dangerouslySetInnerHTML={{ __html: sanitizeClientHtml(zn.htmlContent) }}
               />
             ))}
-          </div>
+        </ReadOnlyShareCanvas>
+        <div
+          className="pointer-events-none absolute bottom-3 left-1/2 max-w-[calc(100%-1.5rem)] -translate-x-1/2 truncate whitespace-nowrap rounded-full border px-3 py-1 text-[11px] shadow"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+        >
+          Read-only · drag to pan · scroll or pinch to zoom
         </div>
       </main>
     </div>

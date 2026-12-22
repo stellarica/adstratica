@@ -799,6 +799,10 @@ function renderMarkdownSafeForPublish(
     includeManimSnapshots: boolean;
   },
 ): string {
+  // Drop a leading YAML frontmatter block (note metadata, not content) so it never
+  // renders as an <hr> + setext heading in the public view.
+  markdown = markdown.replace(/^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/, '');
+
   const placeholders: Array<{ token: string; html: string }> = [];
   let idx = 0;
   const makeToken = (prefix: string) =>

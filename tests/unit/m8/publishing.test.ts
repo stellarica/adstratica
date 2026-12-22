@@ -165,6 +165,11 @@ test('Publishing & Sharing: auth gates, sanitization, zero private leaks, Manim/
   });
 
   const attachedMd = [
+    '---',
+    'title: "FRONTMATTER_CANARY"',
+    'type: "Location"',
+    '---',
+    '',
     '# Public Overview',
     '',
     'Safe **bold** text and $E = mc^2$.',
@@ -442,6 +447,10 @@ test('Publishing & Sharing: auth gates, sanitization, zero private leaks, Manim/
   // Sanitization assertions
   const pubNoteNode = pub.nodes.find((n) => n.id === noteNode.id)!;
   assert.ok(pubNoteNode);
+  // YAML frontmatter is note metadata: stripped, not rendered as an <hr> + heading
+  assert.equal(pubNoteNode.htmlContent.includes('FRONTMATTER_CANARY'), false);
+  assert.equal(pubNoteNode.htmlContent.startsWith('<hr'), false);
+  assert.ok(pubNoteNode.htmlContent.includes('Public Overview'));
   assert.equal(pubNoteNode.htmlContent.includes('<script'), false);
   assert.equal(pubNoteNode.htmlContent.includes('<iframe'), false);
   assert.equal(pubNoteNode.htmlContent.includes('onerror'), false);
