@@ -44,7 +44,7 @@ const REPO_ROOT = path.resolve(THIS_DIR, '../../../../..');
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 const ED25519_PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
 
-export const FIREFOX_EXTENSION_ID = 'adstratica-discord-bridge@stellarica.local';
+export const FIREFOX_EXTENSION_ID = 'adstratica-discord-bridge@stellarica.me';
 
 export class UpdateError extends Error {
   readonly statusCode: number;
