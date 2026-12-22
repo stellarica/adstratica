@@ -25,6 +25,7 @@ This directory implements the opaque-box, requirement-driven 4-tier E2E test har
 | `ADSTRATICA_REQUIRE_SERVER` | `1` | Fail (`1`) or skip (`0`) if `ADSTRATICA_BASE_URL` is down |
 | `ADSTRATICA_RUN_HOST_SANDBOX` | `0` | `1` on host to enable Chromium/WebGL, `bwrap`, Tauri/APK checks |
 | `ADSTRATICA_RUN_LIVE_LLM` | `0` | `1` on host to enable live `whisper-server` + `agy` smoke tests |
+| `ADSTRATICA_LLM_FALLBACK` | *(server env)* | Set `none` **on the Adstratica server under test**: copilot jobs inherit its environment, and with the default `claude` fallback, mock-`agy` failure tests (e.g. F21-T2-03) would call the real `claude` CLI instead of failing |
 | `ADSTRATICA_DESKTOP_BIN` | `""` | Optional built Tauri v2 desktop binary path |
 | `ADSTRATICA_ANDROID_APK` | `""` | Optional built Capacitor Android APK path |
 

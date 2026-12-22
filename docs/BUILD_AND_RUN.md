@@ -69,6 +69,10 @@ This guide covers system prerequisites, environment variables, building every ta
 | `ADSTRATICA_COPILOT_TOKEN_PATH` | `~/.config/ttrpg-copilot/token` | Path to the `0600` bearer token file used to authenticate to the Copilot daemon. |
 | `ADSTRATICA_WHISPER_URL` / `WHISPER_SERVER_URL` | *(auto)* | External `whisper-server` base URL if not managed by the daemon. |
 | `ADSTRATICA_AGY_BIN` | `~/.local/bin/agy` | Path to the `agy` CLI executable. |
+| `ADSTRATICA_LLM_FALLBACK` | `claude` | When `agy` fails (quota/`RESOURCE_EXHAUSTED`, crash, timeout, invalid or empty output), retry the same prompt with the `claude` CLI in locked-down print mode (no tools/MCP/settings, prompt on stdin). Set `none` to disable. |
+| `ADSTRATICA_CLAUDE_BIN` | `~/.local/bin/claude` → `PATH` | Path to the fallback `claude` CLI (empty disables the fallback). |
+| `ADSTRATICA_CLAUDE_MODEL` | *(claude default)* | Optional model for the fallback (agy's Gemini model ids are never passed to claude). |
+| `ADSTRATICA_AGY_QUOTA_COOLDOWN_S` | `900` | After a quota/rate-limit style `agy` error, skip `agy` for this many seconds (all sessions) and use the fallback directly. |
 | `ADSTRATICA_RELEASES_DIR` | `<ADSTRATICA_DATA_DIR>/releases` | Local directory backing `local://releases` OTA checks and artifact downloads. |
 | `ADSTRATICA_UPDATE_UPSTREAM_URL` | `https://github.com/stellarica/adstratica/releases/latest/download/release-manifest.json` | Default upstream release source stored on first run (editable in **Settings → Updates**). Use `local://releases` to serve releases staged under `ADSTRATICA_RELEASES_DIR`. |
 | `ADSTRATICA_UPDATE_PUBLIC_KEY` | *(built-in key)* | Default base64 Ed25519 public key used to verify OTA manifests and archives. |

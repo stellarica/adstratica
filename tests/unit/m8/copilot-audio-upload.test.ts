@@ -8,6 +8,14 @@ import test from 'node:test';
 import { buildServer } from '../../../apps/server/dist/index.js';
 import { probeAudioFileWithFfprobe } from '../../../apps/server/dist/modules/copilot/audioUpload.js';
 
+// Audio jobs inherit this process's env: keep the Python copilot's claude fallback off so the
+// failing mock agy really fails instead of calling the host's real `claude` CLI.
+process.env.ADSTRATICA_LLM_FALLBACK = 'none';
+// Never reach a real copilot daemon on the host (default 127.0.0.1:8765 + ~/.config token):
+// these tests exercise the server-local batch pipeline with mock whisper/agy.
+process.env.ADSTRATICA_COPILOT_URL = 'http://127.0.0.1:9';
+process.env.ADSTRATICA_COPILOT_TOKEN_PATH = path.join(os.tmpdir(), 'adstratica-test-no-copilot-token');
+
 function makeTempEnv() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'adstratica-m8-audio-'));
   const vaultDir = path.join(base, 'vault');
