@@ -37,7 +37,7 @@ export function resolveServerConfig(overrides?: Partial<ServerConfig>): ServerCo
     ttrpgDir,
     webDistDir: overrides?.webDistDir ?? process.env.ADSTRATICA_WEB_DIST ?? DEFAULT_WEB_DIST,
     releasesDir,
-    serverVersion: overrides?.serverVersion ?? process.env.ADSTRATICA_VERSION ?? '0.1.0',
+    serverVersion: overrides?.serverVersion ?? process.env.ADSTRATICA_VERSION ?? '0.2.0',
     sessionTtlMs: overrides?.sessionTtlMs ?? 30 * 24 * 60 * 60 * 1000,
     enableWatcher: overrides?.enableWatcher ?? true,
   };
