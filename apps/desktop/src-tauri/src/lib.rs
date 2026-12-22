@@ -19,6 +19,55 @@ struct DesktopUpdateProgressPayload {
     total_bytes: Option<u64>,
 }
 
+/// `dangerousInsecureTransportProtocol` is enabled in tauri.conf.json only so the app can poll a
+/// self-hosted Adstratica server on loopback (e.g. `http://127.0.0.1:3000`). Every other updater
+/// endpoint must use https. Downloads are minisign-verified against the configured pubkey regardless.
+fn ensure_secure_or_loopback(url: &tauri::Url) -> Result<(), String> {
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" => {
+            let host = url.host_str().unwrap_or("");
+            let loopback = host.eq_ignore_ascii_case("localhost")
+                || host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<std::net::IpAddr>()
+                    .map(|ip| ip.is_loopback())
+                    .unwrap_or(false);
+            if loopback {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Updater endpoint {url} must use https (plain http is only allowed for localhost)"
+                ))
+            }
+        }
+        other => Err(format!("Unsupported updater endpoint scheme: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_secure_or_loopback;
+
+    fn check(u: &str) -> bool {
+        ensure_secure_or_loopback(&tauri::Url::parse(u).unwrap()).is_ok()
+    }
+
+    #[test]
+    fn allows_https_and_loopback_http_only() {
+        assert!(check("https://github.com/stellarica/adstratica/releases/latest/download/tauri-updater.json"));
+        assert!(check("https://adstra.stellarica.me/api/v1/updates/feeds/tauri/linux/x86_64/0.2.1"));
+        assert!(check("http://127.0.0.1:3000/api/v1/updates/feeds/tauri/linux/x86_64/0.2.1"));
+        assert!(check("http://localhost:3000/x"));
+        assert!(check("http://[::1]:3000/x"));
+        assert!(!check("http://adstra.stellarica.me/x"));
+        assert!(!check("http://192.168.1.10:3000/x"));
+        assert!(!check("http://127.0.0.1.evil.example/x"));
+        assert!(!check("ftp://127.0.0.1/x"));
+    }
+}
+
 fn configure_updater(
     app: &AppHandle,
     endpoint: Option<String>,
@@ -34,6 +83,7 @@ fn configure_updater(
     if let Some(ep) = endpoint.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
         let parsed =
             tauri::Url::parse(&ep).map_err(|e| format!("Invalid updater endpoint URL: {e}"))?;
+        ensure_secure_or_loopback(&parsed)?;
         builder = builder.endpoints(vec![parsed]).map_err(|e| e.to_string())?;
     }
 
