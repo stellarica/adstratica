@@ -9,6 +9,12 @@ import { buildServer } from '../../../apps/server/dist/index.js';
 import { CopilotDaemonBridge } from '../../../apps/server/dist/modules/copilot/daemonClient.js';
 import { persistDaemonCueAndEntityLists } from '../../../apps/server/dist/modules/copilot/routes.js';
 
+// Never reach a real copilot daemon on the host (default 127.0.0.1:8765 + ~/.config token):
+// tests that need a daemon configure a mock one explicitly via PUT /copilot/config.
+process.env.ADSTRATICA_COPILOT_URL = 'http://127.0.0.1:9';
+process.env.ADSTRATICA_COPILOT_TOKEN_PATH = path.join(os.tmpdir(), 'adstratica-test-no-copilot-token');
+process.env.ADSTRATICA_LLM_FALLBACK = 'none';
+
 function makeTempEnv() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'adstratica-m6-api-'));
   const vaultDir = path.join(base, 'vault');
