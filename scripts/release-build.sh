@@ -228,16 +228,14 @@ fi
 if [[ "${SKIP_ANDROID}" -eq 0 ]]; then
   echo "==> [5/6] Syncing & building Android Capacitor APK..."
   pnpm android:sync
-  pnpm android:build
+  pnpm --filter @adstratica/mobile android:build:release
 
   APK_REL="${REPO_ROOT}/apps/mobile/android/app/build/outputs/apk/release/app-release.apk"
-  APK_DBG="${REPO_ROOT}/apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk"
   if [[ -f "${APK_REL}" ]]; then
     cp -f "${APK_REL}" "${OUT_DIR}/artifacts/android/adstratica-${VERSION}.apk"
-  elif [[ -f "${APK_DBG}" ]]; then
-    cp -f "${APK_DBG}" "${OUT_DIR}/artifacts/android/adstratica-${VERSION}.apk"
   else
-    echo "[ERROR] Android Gradle build finished without producing an APK" >&2
+    echo "[ERROR] Android release build did not produce a signed app-release.apk." >&2
+    echo "        Check ADSTRATICA_KEYSTORE_* in ~/.gradle/gradle.properties (debug APKs are never shipped)." >&2
     exit 1
   fi
 else

@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "cap:sync": "cap sync android",
-    "android:build": "cd android && JAVA_HOME=/usr/lib/jvm/java-21-openjdk ANDROID_HOME=/home/prime/Android/Sdk ./gradlew assembleDebug"
+    "android:build": "cd android && JAVA_HOME=/usr/lib/jvm/java-21-openjdk ANDROID_HOME=/home/prime/Android/Sdk ./gradlew assembleDebug",
+    "android:build:release": "cd android && JAVA_HOME=/usr/lib/jvm/java-21-openjdk ANDROID_HOME=/home/prime/Android/Sdk ./gradlew assembleRelease"
   },
   "dependencies": {
     "@capacitor/android": "^7.4.0",
