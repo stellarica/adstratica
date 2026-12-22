@@ -41,7 +41,7 @@ public final class OtaBundleManager {
 
     public static final String PREFS_NAME = "adstratica_ota_state";
     public static final String DEFAULT_PUBLIC_KEY_BASE64 =
-        "uabfPg/yk9tIuaQqsZT6l8oDs0T3I31N0hBzpqlu9vw=";
+        "hICogPKBvmgFcIBNjNoQaJcFzwHsNnsRK28NgoCVCmc=";
 
     private static final String KEY_ACTIVE_VERSION = "active_version";
     private static final String KEY_ACTIVE_PATH = "active_path";

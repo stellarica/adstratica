@@ -16,8 +16,23 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        release {
+            // Supplied via ~/.gradle/gradle.properties or environment variables; never commit these.
+            def ksFile = (findProperty('ADSTRATICA_KEYSTORE_FILE') ?: System.getenv('ADSTRATICA_KEYSTORE_FILE'))
+            if (ksFile) {
+                storeFile file(ksFile)
+                storePassword (findProperty('ADSTRATICA_KEYSTORE_PASSWORD') ?: System.getenv('ADSTRATICA_KEYSTORE_PASSWORD'))
+                keyAlias (findProperty('ADSTRATICA_KEY_ALIAS') ?: System.getenv('ADSTRATICA_KEY_ALIAS'))
+                keyPassword (findProperty('ADSTRATICA_KEY_PASSWORD') ?: System.getenv('ADSTRATICA_KEY_PASSWORD'))
+            }
+        }
+    }
     buildTypes {
         release {
+            if (signingConfigs.release.storeFile) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }

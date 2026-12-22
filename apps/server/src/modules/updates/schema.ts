@@ -2,11 +2,11 @@ import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
 /**
- * Official Adstratica Ed25519 release verification public key placeholder (32-byte raw curve point, base64).
+ * Official Adstratica Ed25519 release verification public key (32-byte raw curve point, base64).
  * Override via ADSTRATICA_UPDATE_PUBLIC_KEY environment variable or Settings -> Updates.
  */
 export const DEFAULT_OFFICIAL_PUBLIC_KEY_BASE64 =
-  'uabfPg/yk9tIuaQqsZT6l8oDs0T3I31N0hBzpqlu9vw=';
+  'hICogPKBvmgFcIBNjNoQaJcFzwHsNnsRK28NgoCVCmc=';
 
 export const DEFAULT_UPSTREAM_SOURCE_URL = 'local://releases';
 

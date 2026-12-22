@@ -37,7 +37,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IGFkc3RyYXRpY2EgcmVsZWFzZSBtaW5pc2lnbiBwdWJsaWMga2V5IHBsYWNlaG9sZGVyClJXUkJSRk5VVWtGVU1ibW0zejRQOHBQYlNMbWtLckdVK3BmS0E3TkU5eU45VGRJUWM2YXBidmI4Cg==",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IGFkc3RyYXRpY2EgbWluaXNpZ24gcHVibGljIGtleQpSV1JCUkZOVVVrRlVNWVNBcUlEeWdiNW9CWENBVFl6YUVHaVhCYzhCN0RaN0VTdHZEWUtBbFFwbgo=",
       "endpoints": [
         "http://127.0.0.1:3000/api/v1/updates/feeds/tauri/{{target}}/{{arch}}/{{current_version}}"
       ]
